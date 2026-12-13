@@ -1,5 +1,5 @@
 # SPEC 02 — Proteção e aplicação fail-closed
-Status: Em revisão (rodada 3) | Dependência: 01
+Status: Em revisão (rodada 4) | Dependência: 01
 
 ## Requisitos
 - Política conservadora centralizada aplicada em `plan`, `apply`, `check --fix` e demais caminhos de mutação do fork. Desabilitar fluxo de desinstalação de usuário e impedir `--broad` no fluxo Motorola. Modos parent/xray fora do escopo e sem uso automático; impedir modos de modificação alternativos de contornar política.
@@ -82,3 +82,28 @@ Testes para pacote protegido, plano/record de outro dispositivo, hash ausente, i
   `python tools/validate_lists.py`,
   `python -m py_compile tools/debloat.py tools/parent.py tools/xray.py` e
   `git diff --check`. Homologação física não foi realizada.
+
+## Evidências — rodada 5
+
+- `check --fix` agora verifica dependências contra o subconjunto efetivo de
+  drift, não contra todos os itens do plano. Portanto não desabilita uma
+  dependência se o dependente continuará habilitado. A aplicação e o plano
+  usam a mesma checagem de dependentes habilitados.
+- Para Motorola, a evidência UAD local deve ter classificação não vazia e
+  reconhecida, campos explícitos de dependências/dependentes e somente
+  identificadores de pacote válidos. Cache truncado, classificação ausente ou
+  metadado inválido falham antes de escrever. A lista `never-disable` continua
+  a camada local adicional, baseada em papéis lidos ao vivo e em componentes
+  fundamentais documentados pelo Android (papéis:
+  <https://developer.android.com/reference/android/app/role/RoleManager>,
+  permissões: <https://source.android.com/docs/core/permissions>); não se
+  deduzem pacotes Motorola por marca.
+- `parent restore` exige vínculo válido ao aparelho e recusa qualquer mutação
+  quando fabricante/marca forem inconclusivos, além do bloqueio Motorola. A
+  recuperação de record ou backup relê o inventário: pacote ausente ou ainda
+  desabilitado é falha, mesmo que o comando tenha exibido sucesso.
+- Testes offline executados em Windows, somente com ADB simulado:
+  `python -m unittest discover -s tests -v` (119 testes),
+  `python tools/validate_lists.py`,
+  `python -m py_compile tools/debloat.py tools/parent.py tools/xray.py` e
+  `git diff --check`, todos aprovados. Homologação física não foi realizada.

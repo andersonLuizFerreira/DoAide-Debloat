@@ -475,6 +475,26 @@ class PlanTests(unittest.TestCase):
         with self.assertRaisesRegex(debloat.PlanError, "dependency evidence"):
             debloat.build_plan(state, self.entries, self.never, uad=uad)
 
+    def test_motorola_metadata_requires_classification_and_valid_dependency_names(self):
+        state = dataclasses.replace(self.state,
+                                  props={**self.state.props, "ro.product.manufacturer": "motorola"})
+        bad = {item.package: {"list": "Oem", "removal": "", "dependencies": [], "neededBy": []}
+               for item in self.plan().items}
+        with self.assertRaisesRegex(debloat.PlanError, "dependency evidence"):
+            debloat.build_plan(state, self.entries, self.never, uad=bad)
+        for value in bad.values():
+            value["removal"] = "Recommended"
+            value["neededBy"] = ["not a package"]
+        with self.assertRaisesRegex(debloat.PlanError, "dependency evidence"):
+            debloat.build_plan(state, self.entries, self.never, uad=bad)
+
+    def test_effective_dependency_subset_is_refused(self):
+        state = self.state
+        uad = {"com.glance.internet": {"list": "Oem", "removal": "Recommended",
+                                        "dependencies": [], "neededBy": ["com.samsung.android.app.tips"]}}
+        with self.assertRaisesRegex(debloat.PlanError, "needed by enabled package"):
+            debloat._require_effective_dependencies(state, {"com.glance.internet"}, uad)
+
     def test_broad_uses_community_recommended_only(self):
         uad = {
             "com.oem.unknownthing": {"list": "Oem", "removal": "Recommended", "description": "Some OEM thing\nmore"},
@@ -685,6 +705,21 @@ class ApplyRestoreTests(unittest.TestCase):
         self.assertTrue(first.diverged)
         debloat.restore_record(adb, record)
         self.assertTrue(fake.packages["com.glance.internet"]["enabled"])
+
+    def test_restore_rejects_success_text_when_package_is_absent_after_enable(self):
+        fake = FakeDevice(disabled=["com.glance.internet"])
+        original = fake.shell
+        def missing_after_enable(command):
+            result = original(command)
+            if command.startswith("pm enable"):
+                fake.packages["com.glance.internet"]["installed"] = False
+            return result
+        fake.shell = missing_after_enable
+        record = debloat.Record("now", debloat.probe_device(make(fake)).summary(), "plan", False,
+                                [debloat.Action("com.glance.internet", "disable", True, "", True)])
+        result = debloat.restore_record(make(fake), record)[0]
+        self.assertFalse(result.ok)
+        self.assertIn("package absent", result.output)
 
     def test_check_detects_drift_after_update(self):
         fake = FakeDevice()

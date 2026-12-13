@@ -729,6 +729,7 @@ def build_plan(state: DeviceState, entries: Sequence[Entry], never_patterns: Seq
                 items[pkg] = PlanItem(pkg, "community", uadlist.first_line(meta["description"]),
                                       "uad")
 
+    _require_effective_dependencies(state, set(items), uad)
     for item in items.values():
         meta = uadlist.info(uad, item.package)
         if state.oem == "motorola" and not uadlist.has_complete_safety_metadata(uad, item.package):
@@ -739,9 +740,6 @@ def build_plan(state: DeviceState, entries: Sequence[Entry], never_patterns: Seq
         item.uad_description = uadlist.first_line(meta["description"])
         if meta["removal"] in ("Unsafe", "Expert"):
             raise PlanError(f"{item.package} is marked {meta['removal']} by the community list")
-        for needer in meta["neededBy"]:
-            if needer in state.packages and needer not in items and needer not in state.disabled:
-                raise PlanError(f"{item.package} is needed by enabled package {needer}")
 
     for pkg in items:
         if pkg in protected:  # belt and braces: the plan can never contain a protected package
@@ -762,6 +760,20 @@ def build_plan(state: DeviceState, entries: Sequence[Entry], never_patterns: Seq
         skipped=skipped,
         policy={"keep": sorted(keep_set), "remove": sorted(remove_set), "broad": broad},
     )
+
+
+def _require_effective_dependencies(state: DeviceState, targets: Set[str],
+                                    uad: Optional[Dict[str, dict]]) -> None:
+    """Reject a batch that would leave an enabled installed dependent behind."""
+    for package in targets:
+        if state.oem == "motorola" and not uadlist.has_complete_safety_metadata(uad, package):
+            raise PlanError(f"{package} has no complete local dependency evidence; refusing selection")
+        meta = uadlist.info(uad, package)
+        if not meta:
+            continue
+        for needer in meta["neededBy"]:
+            if needer in state.packages and needer not in state.disabled and needer not in targets:
+                raise PlanError(f"{package} is needed by enabled package {needer}")
 
 
 def plan_to_dict(plan: Plan) -> Dict[str, object]:
@@ -972,9 +984,9 @@ def restore_record(adb: Adb, record: Record,
         # Textual enable success is also insufficient during recovery.
         try:
             restored = probe_device(adb)
-            if action.package in restored.disabled:
+            if action.package not in restored.packages or action.package in restored.disabled:
                 result = Action(action.package, result.method, False,
-                                (result.output + "\nstate verification failed after restore").strip(), False, True)
+                                (result.output + "\nstate verification failed after restore (package absent or disabled)").strip(), False, True)
         except AdbError as exc:
             result = Action(action.package, result.method, False,
                             (result.output + "\nstate unreadable after restore: " + str(exc)).strip(), None, True)
@@ -993,15 +1005,31 @@ def restore_from_backup(adb: Adb, backup: Dict[str, object], state: DeviceState,
     results: List[Action] = []
     for pkg in sorted(was_installed & state.uninstalled):
         result = enable_package(adb, pkg, "uninstall-user")
+        result = _verify_restored_package(adb, result)
         results.append(result)
         if progress:
             progress(result)
     for pkg in sorted(was_enabled & state.disabled):
         result = enable_package(adb, pkg, "disable")
+        result = _verify_restored_package(adb, result)
         results.append(result)
         if progress:
             progress(result)
     return results
+
+
+def _verify_restored_package(adb: Adb, result: Action) -> Action:
+    """Do not report recovery merely because a shell command printed success."""
+    try:
+        state = probe_device(adb)
+        if result.package not in state.packages or result.package in state.disabled:
+            return Action(result.package, result.method, False,
+                          (result.output + "\nstate verification failed after restore (package absent or disabled)").strip(),
+                          False, True)
+    except AdbError as exc:
+        return Action(result.package, result.method, False,
+                      (result.output + "\nstate unreadable after restore: " + str(exc)).strip(), None, True)
+    return result
 
 
 def drift(record: Record, state: DeviceState) -> List[Action]:
@@ -1338,6 +1366,7 @@ def cmd_check(args: argparse.Namespace) -> int:
         profiles=[path.name for path in profile_files(state.oem)]).items}
     if any(action.package not in allowed for action in undone):
         raise PlanError("record drift is not eligible under the current conservative policy")
+    _require_effective_dependencies(state, {action.package for action in undone}, uadlist.load(offline=True))
     live_protected = protected_packages(state, load_never())
     fixed = 0
     for action in undone:

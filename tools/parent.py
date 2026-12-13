@@ -899,8 +899,20 @@ def apply_fix(adb: core.Adb, fix: Fix, state: core.DeviceState, protected: Dict[
 
 
 def check_device(saved: Dict[str, object], state: core.DeviceState, what: str) -> None:
-    if saved.get("serial_hash") not in ("", None, state.serial_hash):
+    serial_hash = saved.get("serial_hash")
+    if not isinstance(serial_hash, str) or not core.SERIAL_HASH_RE.fullmatch(serial_hash):
+        raise core.PlanError(f"this {what} has no valid device binding; run `parent audit` again")
+    if serial_hash != state.serial_hash:
         raise core.PlanError(f"this {what} was made on a different phone; run `parent audit` on this one")
+
+
+def require_parent_mutation_device(state: core.DeviceState) -> None:
+    """Parent mode fails closed when OEM identification is unavailable."""
+    if not any(str(state.props.get(key, "")).strip()
+               for key in ("ro.product.manufacturer", "ro.product.brand")):
+        raise core.PlanError("parent-mode mutations are refused: device manufacturer/brand is inconclusive")
+    if state.oem == "motorola":
+        raise core.PlanError("parent-mode mutations are disabled by the conservative Motorola policy")
 
 
 def select_fixes(audit: Audit, fix_ids: Sequence[str] = (), skip_ids: Sequence[str] = ()) -> List[Fix]:
@@ -922,8 +934,8 @@ def apply_audit(adb: core.Adb, audit: Audit, fix_ids: Sequence[str] = (), skip_i
     state = state or core.probe_device(adb)
     check_device(audit.device, state, "audit")
     chosen = select_fixes(audit, fix_ids, skip_ids)
-    if state.oem == "motorola" and chosen:
-        raise core.PlanError("parent-mode mutations are disabled by the conservative Motorola policy")
+    if chosen:
+        require_parent_mutation_device(state)
     protected = core.protected_packages(state, core.load_never())
     record_path = record_path or core.BACKUP_DIR / f"parent-record-{core.timestamp()}.json"
     record = ParentRecord(created=time.strftime("%Y-%m-%dT%H:%M:%S%z"), device=state.summary(),
@@ -946,12 +958,39 @@ def record_to_dict(record: ParentRecord) -> Dict[str, object]:
 
 
 def record_from_dict(data: Dict[str, object]) -> ParentRecord:
-    if data.get("kind") != "parent-record":
+    if not isinstance(data, dict) or data.get("kind") != "parent-record":
         raise ValueError("not a parent-mode record (debloat records are undone with "
                          "`debloat.py restore --record`)")
+    raw_changes = data.get("changes")
+    if not isinstance(data.get("device"), dict) or not isinstance(raw_changes, list):
+        raise core.PlanError("parent record has invalid device binding or changes")
+    changes: List[Change] = []
+    for raw in raw_changes:
+        if not isinstance(raw, dict):
+            raise core.PlanError("parent record change is not an object")
+        change = Change(**raw)
+        if change.kind not in UNDO or change.status not in ("done", "failed", "skipped") \
+                or not all(isinstance(value, str) for value in
+                           (change.id, change.target, change.detail, change.output, change.check)) \
+                or not isinstance(change.before, dict):
+            raise core.PlanError("parent record change is invalid")
+        if change.kind in {"install", "disable", "revoke"}:
+            core.require_valid_package(change.target, "parent record package")
+        elif change.kind in {"accessibility", "listener"}:
+            pkg, sep, component = change.target.partition("/")
+            if not sep or not component or not re.fullmatch(r"[A-Za-z0-9_.$]+", component):
+                raise core.PlanError("invalid parent record component")
+            core.require_valid_package(pkg, "parent record component package")
+        if change.kind == "revoke" and change.detail not in SENSITIVE:
+            raise core.PlanError("invalid parent record permission")
+        if not all(isinstance(key, str) and (value is None or
+                                             (isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.-]+", value)))
+                   for key, value in change.before.items()):
+            raise core.PlanError("invalid parent record prior state")
+        changes.append(change)
     return ParentRecord(created=str(data.get("created", "")), device=dict(data.get("device", {})),  # type: ignore[arg-type]
                         audit_file=str(data.get("audit_file", "")),
-                        changes=[Change(**c) for c in data.get("changes", [])],  # type: ignore[union-attr]
+                         changes=changes,
                         debugging_off=bool(data.get("debugging_off", False)))
 
 
@@ -1137,6 +1176,7 @@ def cmd_restore(args: argparse.Namespace) -> int:
     adb = core.make_adb(args)
     state = core.probe_device(adb)
     check_device(record.device, state, "record")
+    require_parent_mutation_device(state)
     results = restore_record(adb, record, progress=print_change)
     ok = sum(1 for r in results if r.status == "done")
     print(f"Undone {ok}/{len(results)} changes.")
@@ -1164,8 +1204,7 @@ def cmd_card(args: argparse.Namespace) -> int:
 def cmd_finish(args: argparse.Namespace) -> int:
     adb = core.make_adb(args)
     state = core.probe_device(adb)
-    if state.oem == "motorola":
-        raise core.PlanError("parent-mode mutations are disabled by the conservative Motorola policy")
+    require_parent_mutation_device(state)
     serial = core.select_device(adb)
     print("This switches USB debugging and wireless debugging off on the phone; adb disconnects.")
     print("To use this tool on it again later: Settings > About phone > tap Build number 7 times, "

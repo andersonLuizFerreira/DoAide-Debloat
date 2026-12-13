@@ -499,6 +499,15 @@ class ApplyTests(unittest.TestCase):
             self.apply(fake, audit)
         self.assertEqual([command for command in fake.log if mutating(command)], [])
 
+    def test_inconclusive_oem_parent_apply_refuses_before_any_write(self):
+        fake = mum_phone()
+        fake.props["ro.product.manufacturer"] = ""
+        fake.props["ro.product.brand"] = ""
+        audit = self.audit(fake)
+        with self.assertRaisesRegex(debloat.PlanError, "inconclusive"):
+            self.apply(fake, audit)
+        self.assertEqual([command for command in fake.log if mutating(command)], [])
+
 
 class CardTests(unittest.TestCase):
     def setUp(self):

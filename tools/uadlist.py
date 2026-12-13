@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -22,6 +23,7 @@ UAD_URL = (
     "universal-android-debloater-next-generation/main/resources/assets/uad_lists.json"
 )
 LEVELS = ("Recommended", "Advanced", "Expert", "Unsafe")
+PACKAGE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+$")
 
 
 def cache_dir() -> Path:
@@ -94,8 +96,13 @@ def has_complete_safety_metadata(db: Optional[Dict[str, dict]], package: str) ->
     entry = db.get(package)
     if not isinstance(entry, dict) or "dependencies" not in entry or "neededBy" not in entry:
         return False
+    if not isinstance(entry.get("list"), str) or not entry["list"].strip():
+        return False
+    if entry.get("removal") not in LEVELS:
+        return False
     return all(isinstance(entry.get(key), list) and
-               all(isinstance(value, str) for value in entry[key])
+               all(isinstance(value, str) and PACKAGE_RE.fullmatch(value)
+                   for value in entry[key])
                for key in ("dependencies", "neededBy"))
 
 
