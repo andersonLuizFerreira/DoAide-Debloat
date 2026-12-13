@@ -2,7 +2,7 @@
   "schema_version": 2,
   "repository": "andersonLuizFerreira/DoAide-Debloat",
   "enabled": true,
-  "revision": 22,
+  "revision": 23,
   "active_spec": "02",
   "stage": "VERIFICATION",
   "authorized_agent": "WORK_VERIFIER",
@@ -18,5 +18,5 @@
   ],
   "approved_head": null,
   "resume_stage": null,
-  "note": "Correção legada entregue no PR #2 conforme parecer 7677950046. Piloto supervisionado até o próximo merge. Sem nova auditoria ou rodada. Gatilhos e proteção de transições ainda não homologados."
+  "note": "Piloto supervisionado autorizado pelo proprietário até o merge do PR #2 ou BLOCKED. Dispensa de homologação formal prévia conforme WORKFLOW.md; controles operacionais e critérios de merge preservados. Sem nova auditoria ou correção."
 }
