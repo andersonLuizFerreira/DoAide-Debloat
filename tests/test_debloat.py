@@ -791,32 +791,35 @@ class CliTests(unittest.TestCase):
         for role, holder, setting, fallback in (
                 ("android.app.role.SMS", SMS, "sms_default_application", DIALER),
                 ("android.app.role.DIALER", DIALER, "dialer_default_application", SMS)):
-            with self.subTest(role=role), tempfile.TemporaryDirectory() as tmp:
-                fake = FakeDevice(props=ANDROID10_PROPS)
-                old_backup_dir = debloat.BACKUP_DIR
-                debloat.BACKUP_DIR = Path(tmp)
-                try:
-                    plan_path = Path(tmp) / "partial-role-plan.json"
-                    rc, text = self.run_cli(fake, ["plan", "--no-uad", "--out", str(plan_path)])
-                    self.assertEqual(rc, 0, text)
+            for suffix in ("com.example.missing", "ErRoR: service unavailable",
+                           "com.example.errorfree/"):
+                with self.subTest(role=role, suffix=suffix), tempfile.TemporaryDirectory() as tmp:
+                    fake = FakeDevice(props=ANDROID10_PROPS)
+                    old_backup_dir = debloat.BACKUP_DIR
+                    debloat.BACKUP_DIR = Path(tmp)
+                    try:
+                        plan_path = Path(tmp) / "partial-role-plan.json"
+                        rc, text = self.run_cli(fake, ["plan", "--no-uad", "--out", str(plan_path)])
+                        self.assertEqual(rc, 0, text)
 
-                    fake.role_responses[role] = (0, f"{holder};com.example.missing\\n")
-                    fake.settings[setting] = (0, fallback + "\\n")
-                    partial = debloat.probe_device(make(fake))
-                    self.assertEqual(partial.roles[role], [holder])
-                    self.assertIn(f"role:{role}", partial.unresolved)
-                    self.assertIn(holder, debloat.protected_packages(partial, debloat.load_never()))
+                        separator = "\n" if suffix.startswith("ErRoR:") else ";"
+                        fake.role_responses[role] = (0, f"{holder}{separator}{suffix}\n")
+                        fake.settings[setting] = (0, fallback + "\\n")
+                        partial = debloat.probe_device(make(fake))
+                        self.assertEqual(partial.roles[role], [holder])
+                        self.assertIn(f"role:{role}", partial.unresolved)
+                        self.assertIn(holder, debloat.protected_packages(partial, debloat.load_never()))
 
-                    mutations_before = [cmd for cmd in fake.log if cmd.startswith("pm disable-user")]
-                    rc, text = self.run_cli(fake, ["apply", "--plan", str(plan_path), "--yes"])
-                    self.assertEqual(rc, 1, text)
-                    self.assertIn("essential device protection state is incomplete", text)
-                    self.assertNotIn("Verified", text)
-                    self.assertEqual([cmd for cmd in fake.log if cmd.startswith("pm disable-user")],
-                                     mutations_before)
-                    self.assertTrue(fake.packages[holder]["enabled"])
-                finally:
-                    debloat.BACKUP_DIR = old_backup_dir
+                        mutations_before = [cmd for cmd in fake.log if cmd.startswith("pm disable-user")]
+                        rc, text = self.run_cli(fake, ["apply", "--plan", str(plan_path), "--yes"])
+                        self.assertEqual(rc, 1, text)
+                        self.assertIn("essential device protection state is incomplete", text)
+                        self.assertNotIn("Verified", text)
+                        self.assertEqual([cmd for cmd in fake.log if cmd.startswith("pm disable-user")],
+                                         mutations_before)
+                        self.assertTrue(fake.packages[holder]["enabled"])
+                    finally:
+                        debloat.BACKUP_DIR = old_backup_dir
 
     def test_confirmation_eof_is_a_deterministic_refusal(self):
         class EofTty:

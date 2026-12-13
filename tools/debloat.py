@@ -358,17 +358,23 @@ def probe_device(adb: Adb) -> DeviceState:
         rc, out = adb.shell_result(f"cmd role get-role-holders {role}")
         out = out.strip()
         error = response_error(rc, out)
+        # Even a diagnostic response can contain an installed holder before the
+        # diagnostic.  Keep that evidence protected: the diagnostic makes the
+        # read incomplete, but it must not let a later settings fallback replace
+        # a holder that was actually reported.
+        tokens = [h for h in re.split(r"[;\s]+", out) if h]
+        holders = [h for h in tokens if PACKAGE_RE.fullmatch(h) and h in packages]
         if error:
+            if holders:
+                roles[role] = holders
             unresolved[f"role:{role}"] = error
             continue
         if not out or out.lower() == "unknown":
             roles[role] = []
             continue
-        tokens = [h for h in re.split(r"[;\s]+", out) if h]
         if not tokens:
             unresolved[f"role:{role}"] = "role response contained separators but no package tokens"
             continue
-        holders = [h for h in tokens if PACKAGE_RE.fullmatch(h) and h in packages]
         if len(holders) != len(tokens):
             # Keep every holder we could prove.  A partial answer must still
             # protect those packages while its unresolved marker prevents an

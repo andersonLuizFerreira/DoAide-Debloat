@@ -105,3 +105,18 @@ validada somente com ADB simulado.
   217 entradas e 229 padrões `never-disable`); `python -m compileall -q tools tests`
   e `git diff --check` — aprovados. CI remoto permanece não confirmado e não foi
   declarado aprovado.
+
+### Ajustes da revisão técnica — rodada 5
+
+- Respostas mistas de `cmd role` agora retêm cada titular instalado reconhecido
+  mesmo quando também contêm um diagnóstico. A leitura permanece incompleta, e o
+  fallback divergente não pode substituir nem desproteger esse titular.
+- Os testes fake ADB exercitam SMS e discador individualmente com diagnóstico de
+  caixa mista e token malformado que contém `error`, além de revalidar um plano
+  já criado. Em todos os casos o `apply` recusa antes de `pm disable-user` e não
+  emite `Verified`; o fallback sem evidência de titular permanece disponível.
+- Em 13/12/2026, sem aparelho físico: `python -m unittest discover -s tests -v`
+  — 99 testes aprovados; `python tools/validate_lists.py` — aprovado (8 perfis,
+  217 entradas e 229 padrões `never-disable`); `python -m compileall -q tools tests`
+  e `git diff --check` — aprovados. CI remoto permanece não confirmado e não foi
+  declarado aprovado.
