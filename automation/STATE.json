@@ -2,18 +2,18 @@
   "schema_version": 1,
   "repository": "andersonLuizFerreira/DoAide-Debloat",
   "enabled": true,
-  "revision": 1,
+  "revision": 2,
   "active_spec": "01",
   "status": "changes_requested",
   "pr": 1,
   "branch": "spec/01-android10",
-  "reviewed_head": "79fb716b2032a22240fd3b3541383779811002d9",
-  "review_ref": "https://github.com/andersonLuizFerreira/DoAide-Debloat/pull/1#pullrequestreview-6320514723",
-  "review_round": 1,
+  "reviewed_head": "262c9230c397a7d7868752b2326139cc2b22ec2d",
+  "review_ref": "https://github.com/andersonLuizFerreira/DoAide-Debloat/pull/1#pullrequestreview-6320655875",
+  "review_round": 2,
   "max_review_rounds": 3,
   "merge_policy": "manual_owner_approval",
   "physical_device_allowed": false,
   "completed_specs": [],
   "updated_at": "2026-12-13",
-  "note": "Corrigir a revisão técnica já publicada no PR 1, mantendo a mesma branch. A próxima SPEC só será liberada após merge confirmado."
+  "note": "Rodada 2 no PR 1. Corrigir leitura de papéis só com separadores e validação integral de componentes, testar com ADB simulado e registrar evidências. CI não confirmado. Manter SPEC 01 na mesma branch."
 }
