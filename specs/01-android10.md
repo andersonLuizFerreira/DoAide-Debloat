@@ -35,7 +35,7 @@ testes unitários:
 
 - Antes da alteração: `python -m unittest discover -s tests -v` executou 82 testes
   e terminou com 3 erros `EOFError` preexistentes nos fluxos sem `--yes`.
-- Depois da alteração: `python -m unittest discover -s tests -v` — 88 testes,
+- Depois da revisão técnica: `python -m unittest discover -s tests -v` — 92 testes,
   todos aprovados.
 - `python tools/validate_lists.py` — aprovado; 8 perfis, 217 entradas e 229 padrões
   `never-disable`.
@@ -44,3 +44,18 @@ testes unitários:
 Risco remanescente: o resultado funcional em ROM real continua pendente de
 homologação física separada e explicitamente autorizada; esta implementação foi
 validada somente com ADB simulado.
+
+### Ajustes da revisão técnica — rodada 1
+
+- O fallback de SMS/discador só é consultado quando a leitura do papel falha ou é
+  inválida. Uma ausência confirmada com sucesso pelo comando de papéis é preservada.
+- `null` exato ou resposta vazia no fallback são inconclusivos, assim como valores
+  malformados (`nullXYZ`): permanecem `unresolved` e bloqueiam `apply` antes de
+  qualquer comando de mutação.
+- A fixture de regressão agora declara Android 10/API 29 e cobre pela CLI
+  `plan`/`apply`/`restore`, desativação simulada sem rollback espúrio, preservação de
+  SMS/discador e bloqueio fail-closed. O EOF é injetado diretamente no teste, sem
+  depender do TTY do executor.
+- O SHA originalmente revisado não possuía execução de workflow associada. Os
+  resultados acima são locais; o novo push deverá acionar o CI de `pull_request`,
+  cuja situação deve ser verificada separadamente antes da aprovação.

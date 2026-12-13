@@ -11,6 +11,7 @@ import shlex
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -27,6 +28,16 @@ SAMSUNG_PROPS = {
     "ro.build.version.release": "14",
     "ro.build.version.sdk": "34",
     "ro.build.display.id": "UP1A.231005.007.A546EXXS9CXK1",
+}
+
+ANDROID10_PROPS = {
+    **SAMSUNG_PROPS,
+    "ro.product.model": "SM-J400M",
+    "ro.product.device": "j4lte",
+    "ro.product.name": "j4lteub",
+    "ro.build.version.release": "10",
+    "ro.build.version.sdk": "29",
+    "ro.build.display.id": "QP1A.190711.020.J400MUBUCCUI1",
 }
 
 HOME = "com.sec.android.app.launcher"
@@ -182,11 +193,12 @@ class ProbeTests(unittest.TestCase):
         fake = FakeDevice(roles=False)
         state = debloat.probe_device(make(fake))
         self.assertEqual(state.roles.get("android.app.role.SMS"), [SMS])
-        self.assertEqual(state.roles.get("android.app.role.DIALER"), [])  # successful null setting
+        self.assertNotIn("android.app.role.DIALER", state.roles)
+        self.assertIn("role:android.app.role.DIALER", state.unresolved)
         self.assertEqual(state.home, HOME)
 
     def test_android10_unknown_subcommand_uses_valid_fallback_without_false_rollback(self):
-        fake = FakeDevice(roles="unknown_command",
+        fake = FakeDevice(props=ANDROID10_PROPS, roles="unknown_command",
                           settings={"dialer_default_application": (0, DIALER + "\n")})
         before = debloat.probe_device(make(fake))
         after = debloat.probe_device(make(fake))
@@ -195,6 +207,20 @@ class ProbeTests(unittest.TestCase):
         self.assertNotIn("Unknown", json.dumps(before.roles))
         self.assertEqual(debloat.essential_probe_errors(before), {})
         self.assertEqual(debloat.verify(before, after), [])
+
+    def test_successful_empty_role_is_authoritative_and_not_replaced_by_bad_fallback(self):
+        fake = FakeDevice(role_responses={
+            "android.app.role.SMS": (0, "Unknown\n"),
+            "android.app.role.DIALER": (0, "\n"),
+        }, settings={
+            "sms_default_application": (1, "error: unavailable\n"),
+            "dialer_default_application": (0, "nullXYZ\n"),
+        })
+        state = debloat.probe_device(make(fake))
+        self.assertEqual(state.roles["android.app.role.SMS"], [])
+        self.assertEqual(state.roles["android.app.role.DIALER"], [])
+        self.assertNotIn("role:android.app.role.SMS", state.unresolved)
+        self.assertNotIn("role:android.app.role.DIALER", state.unresolved)
 
     def test_role_errors_are_case_insensitive_and_empty_success_is_not_an_error(self):
         fake = FakeDevice(
@@ -552,7 +578,7 @@ class CliTests(unittest.TestCase):
         real_adb = debloat.Adb
         debloat.Adb = lambda serial=None, adb_path=None, runner=None: real_adb(serial=serial, runner=fake)
         try:
-            with contextlib.redirect_stdout(buf):
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
                 rc = debloat.main(argv)
         finally:
             debloat.Adb = real_adb
@@ -607,6 +633,73 @@ class CliTests(unittest.TestCase):
                 self.assertFalse(fake.packages["com.facebook.system"]["enabled"])  # was disabled before us
             finally:
                 debloat.BACKUP_DIR = old_backup_dir
+
+    def test_android10_cli_apply_verifies_real_holders_and_restores(self):
+        fake = FakeDevice(
+            props=ANDROID10_PROPS,
+            roles="unknown_command",
+            settings={"dialer_default_application": (0, DIALER + "\n")},
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            old_backup_dir = debloat.BACKUP_DIR
+            debloat.BACKUP_DIR = Path(tmp)
+            try:
+                plan_path = Path(tmp) / "android10-plan.json"
+                rc, text = self.run_cli(fake, ["plan", "--no-uad", "--out", str(plan_path)])
+                self.assertEqual(rc, 0, text)
+
+                rc, text = self.run_cli(fake, ["apply", "--plan", str(plan_path), "--yes"])
+                self.assertEqual(rc, 0, text)
+                self.assertIn("Verified", text)
+                self.assertFalse(fake.packages["com.glance.internet"]["enabled"])
+                self.assertTrue(fake.packages[SMS]["enabled"])
+                self.assertTrue(fake.packages[DIALER]["enabled"])
+
+                record = next(Path(tmp).glob("record-*.json"))
+                rc, text = self.run_cli(fake, ["restore", "--record", str(record)])
+                self.assertEqual(rc, 0, text)
+                self.assertTrue(fake.packages["com.glance.internet"]["enabled"])
+            finally:
+                debloat.BACKUP_DIR = old_backup_dir
+
+    def test_inconclusive_role_fallback_blocks_apply_before_any_mutation(self):
+        for fallback in ("", "null\n", "nullXYZ\n"):
+            with self.subTest(fallback=repr(fallback)), tempfile.TemporaryDirectory() as tmp:
+                fake = FakeDevice(
+                    props=ANDROID10_PROPS,
+                    role_responses={
+                        "android.app.role.SMS": (255, "Unknown command: get-role-holders\n"),
+                        "android.app.role.DIALER": (0, "com.not.installed\n"),
+                    },
+                    settings={
+                        "sms_default_application": (0, fallback),
+                        "dialer_default_application": (0, fallback),
+                    },
+                )
+                old_backup_dir = debloat.BACKUP_DIR
+                debloat.BACKUP_DIR = Path(tmp)
+                try:
+                    plan_path = Path(tmp) / "incomplete-plan.json"
+                    rc, text = self.run_cli(fake, ["plan", "--no-uad", "--out", str(plan_path)])
+                    self.assertEqual(rc, 0, text)
+                    mutations_before = [cmd for cmd in fake.log if cmd.startswith("pm disable-user")]
+
+                    rc, text = self.run_cli(fake, ["apply", "--plan", str(plan_path), "--yes"])
+                    self.assertEqual(rc, 1, text)
+                    self.assertIn("essential device protection state is incomplete", text)
+                    mutations_after = [cmd for cmd in fake.log if cmd.startswith("pm disable-user")]
+                    self.assertEqual(mutations_after, mutations_before)
+                    self.assertTrue(fake.packages["com.glance.internet"]["enabled"])
+                finally:
+                    debloat.BACKUP_DIR = old_backup_dir
+
+    def test_confirmation_eof_is_a_deterministic_refusal(self):
+        class EofTty:
+            def isatty(self):
+                return True
+
+        with mock.patch("sys.stdin", EofTty()), mock.patch("builtins.input", side_effect=EOFError):
+            self.assertFalse(debloat.confirm("Proceed?"))
 
     def test_cli_reports_missing_adb_cleanly(self):
         import contextlib

@@ -360,7 +360,9 @@ def probe_device(adb: Adb) -> DeviceState:
     # Android 10 and older may lack get-role-holders. These settings are compatible fallbacks.
     for role, setting in (("android.app.role.SMS", "sms_default_application"),
                           ("android.app.role.DIALER", "dialer_default_application")):
-        if role in roles and roles[role]:
+        # A successful role query is authoritative even when it confirms no holder.
+        # Only fall back when the role query itself was unavailable or invalid.
+        if role in roles:
             unresolved.pop(f"role:{role}", None)
             continue
         rc, out = adb.shell_result(f"settings get secure {setting}")
@@ -370,9 +372,9 @@ def probe_device(adb: Adb) -> DeviceState:
             roles.pop(role, None)
             continue
         value = out.strip()
-        if not value or value.lower().startswith("null"):
-            roles[role] = []
-            unresolved.pop(f"role:{role}", None)
+        if not value or value.lower() == "null":
+            roles.pop(role, None)
+            unresolved[f"role:{role}"] = "fallback did not identify a holder"
             continue
         pkg = installed_package(value, packages)
         if pkg:
