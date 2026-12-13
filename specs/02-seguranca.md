@@ -1,5 +1,5 @@
 # SPEC 02 — Proteção e aplicação fail-closed
-Status: Em revisão (rodada 7) | Dependência: 01
+Status: Correção legada entregue para verificação (rodada histórica 7) | Dependência: 01
 
 ## Requisitos
 - Política conservadora centralizada aplicada em `plan`, `apply`, `check --fix` e demais caminhos de mutação do fork. Desabilitar fluxo de desinstalação de usuário e impedir `--broad` no fluxo Motorola. Modos parent/xray fora do escopo e sem uso automático; impedir modos de modificação alternativos de contornar política.
@@ -143,3 +143,19 @@ Testes para pacote protegido, plano/record de outro dispositivo, hash ausente, i
 - Testes de regressão cobrem leitura essencial inconclusiva imediatamente antes
   da escrita e serialização de record parent com listener misto e ação pulada.
   Homologação física não foi realizada.
+
+## Correção legada V2 — PR #2, parecer 7677950046
+
+- Interrupção antes do segundo comando (launcher ou leitura essencial inconclusiva)
+  e erro na leitura final preservam o registro. A recuperação automática confere
+  vínculo, firmware e proteções antes de cada reversão. Se inconclusiva, indica
+  recuperação pendente com caminho do registro. Outro aparelho não recebe escritas.
+- Apply e check --fix recusam perda de fabricante e marca Motorola e mudança de
+  perfil. Os testes preservam serial, firmware e inventário e cobrem leitura
+  essencial incompleta e recusa do dependente sem desativar a dependência.
+- Parent restaura o JSON gravado com ação pulada e histórico misto. Argumento
+  inválido e registro estrangeiro resultam em zero escritas.
+- Windows, ADB simulado, sem aparelho físico. Passaram
+  `python -m unittest discover -s tests -v` (127 testes),
+  `python tools/validate_lists.py` offline, `python -m compileall -q tools tests`
+  e `git diff --check`. CI remoto e homologação física não comprovados.

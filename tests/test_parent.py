@@ -8,6 +8,8 @@ import contextlib
 import io
 import json
 import re
+import argparse
+from unittest import mock
 import shlex
 import sys
 import tempfile
@@ -431,6 +433,8 @@ class ApplyTests(unittest.TestCase):
         for cmd in fake.log:                                                 # one change per call
             self.assertLessEqual(sum(cmd.count(verb) for verb in MUTATING), 1, cmd)
 
+        record = parent.record_from_dict(debloat.read_json(self.record_path))
+        self.assertEqual(record.changes[0].status, "skipped")
         results = parent.restore_record(make(fake), record)
         self.assertEqual([r.status for r in results], ["done"] * 5, results)
         self.assertTrue(fake.packages[ANYDESK]["enabled"])
@@ -441,6 +445,23 @@ class ApplyTests(unittest.TestCase):
                          set(a11y_before.split(":")))
         self.assertEqual(set(fake.secure["enabled_notification_listeners"].split(":")),
                          set(listeners_before.split(":")))
+
+    def test_restore_rejects_invalid_argument_and_foreign_record_before_writes(self):
+        fake = mum_phone()
+        self.apply(fake, self.audit(fake), fix=[f"revoke:{LOAN}:READ_SMS"])
+        for invalid in ("target", "serial"):
+            data = debloat.read_json(self.record_path)
+            if invalid == "target":
+                data["changes"][-1]["target"] = "invalid argument"
+            else:
+                data["device"]["serial_hash"] = "000000000000"
+            path = self.dir / "invalid.json"
+            debloat.write_json(path, data)
+            fake.log.clear()
+            with mock.patch.object(debloat, "make_adb", return_value=make(fake)):
+                with self.assertRaises(debloat.PlanError):
+                    parent.cmd_restore(argparse.Namespace(record=str(path)))
+            self.assertFalse(any(mutating(c) for c in fake.log))
 
     def test_parent_record_round_trip_keeps_component_prior_state_for_restore(self):
         fake = mum_phone()

@@ -639,6 +639,100 @@ class ApplyRestoreTests(unittest.TestCase):
             debloat.apply_plan(adb, plan, state, "plan.json", False, self.record_path)
         self.assertTrue(fake.packages[HOME]["enabled"])
 
+    def run_live_batch(self, fake, check, interrupt, metadata=None):
+        adb = make(fake)
+        probe = debloat.probe_device
+        state = probe(adb)
+        entries = debloat.load_entries(debloat.profile_files(state.oem))
+        plan = debloat.build_plan(state, entries, debloat.load_never(), uad=metadata or {})
+        record = debloat.Record("now", state.summary(), "plan", False, [
+            debloat.Action(pkg, "disable", True, "", True) for pkg in plan.packages()])
+        root = self.record_path.parent
+        path = root / "input.json"
+        debloat.write_json(path, debloat.record_to_dict(record) if check else debloat.plan_to_dict(plan))
+        args = argparse.Namespace(record=str(path), plan=str(path), fix=True, yes=False,
+                                  dry_run=False, allow_uninstall=False)
+        calls = 0
+
+        def live(device):
+            nonlocal calls
+            calls += 1
+            current = probe(device)
+            interrupt(calls, current, plan.packages())
+            return current
+
+        with mock.patch.object(debloat, "make_adb", return_value=adb), \
+                mock.patch.object(debloat, "confirm", return_value=True), \
+                mock.patch.object(debloat, "BACKUP_DIR", root), \
+                mock.patch.object(debloat.uadlist, "load", return_value=metadata or {}), \
+                mock.patch.object(debloat, "probe_device", side_effect=live):
+            return (debloat.cmd_check if check else debloat.cmd_apply)(args)
+
+    def test_live_guard_before_first_write(self):
+        for check in (False, True):
+            for failure in ("home", "missing", "changed"):
+                fake = FakeDevice()
+                metadata = {}
+                if failure == "missing":
+                    fake.props["ro.product.manufacturer"] = "motorola"
+                    fake.props["ro.product.brand"] = "motorola"
+                    metadata = {pkg: {"list": "Oem", "removal": "Recommended",
+                                      "dependencies": [], "neededBy": []} for pkg in BASE_PACKAGES}
+
+                def interrupt(n, state, packages):
+                    if n == 3:
+                        if failure == "home":
+                            state.unresolved["home"] = "unreadable"
+                        else:
+                            state.props["ro.product.manufacturer"] = ""
+                            state.props["ro.product.brand"] = "" if failure == "missing" else "Motorola"
+
+                with self.subTest(check=check, failure=failure):
+                    with self.assertRaisesRegex(debloat.PlanError, "incomplete|OEM"):
+                        self.run_live_batch(fake, check, interrupt, metadata)
+                    self.assertFalse(any(c.startswith("pm disable-user") for c in fake.log))
+
+    def test_partial_and_final_failure_recovery(self):
+        for failure in ("second", "launcher", "final", "wrong_device"):
+            fake = FakeDevice()
+            targets = []
+
+            def interrupt(n, state, packages):
+                targets[:] = packages
+                if failure == "final":
+                    if n == 3 + 2 * len(packages):
+                        raise debloat.AdbError("final probe failed")
+                elif n == 5 and failure == "launcher":
+                    state.home = targets[1]
+                elif n == 5:
+                    state.unresolved["ime"] = "unreadable"
+                elif n > 5 and failure == "wrong_device":
+                    state.serial_hash = "000000000000"
+
+            with self.subTest(failure=failure), mock.patch("builtins.print") as output:
+                self.assertEqual(self.run_live_batch(fake, False, interrupt), 1)
+                writes = [c.split()[-1] for c in fake.log if c.startswith("pm disable-user")]
+                self.assertEqual(writes, targets if failure == "final" else targets[:1])
+                restored = [c.split()[-1] for c in fake.log if c.startswith("pm enable")]
+                self.assertEqual(restored, [] if failure == "wrong_device" else writes[::-1])
+                path = next(self.record_path.parent.glob("record-*.json"))
+                self.assertTrue(debloat.read_json(path)["actions"][0]["changed"])
+                if failure == "wrong_device":
+                    self.assertIn("Recovery pending", str(output.call_args_list))
+                path.unlink()
+
+    def test_refused_dependent_stops_dependency(self):
+        pkg = "com.glance.internet"
+        dependent = "com.samsung.android.app.tips"
+        metadata = {pkg: {"neededBy": [dependent]}, dependent: {"neededBy": []}}
+        for check in (False, True):
+            fake = FakeDevice(refuse_disable=[dependent])
+            with self.subTest(check=check):
+                self.assertEqual(self.run_live_batch(fake, check, lambda *args: None, metadata), 1)
+                writes = [c.split()[-1] for c in fake.log if c.startswith("pm disable-user")]
+                self.assertIn(dependent, writes)
+                self.assertNotIn(pkg, writes)
+
     def test_apply_refuses_target_that_becomes_live_launcher_before_write(self):
         fake = FakeDevice()
         adb = make(fake)

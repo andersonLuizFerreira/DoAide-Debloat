@@ -598,13 +598,20 @@ def plan_policy(plan: "Plan") -> Dict[str, object]:
     return policy
 
 
+def require_profile(state: DeviceState, oem: str, profiles: Sequence[str]) -> List[str]:
+    if not any(state.props.get(k, "").strip() for k in ("ro.product.manufacturer", "ro.product.brand")):
+        raise PlanError("device OEM identification unavailable")
+    if state.oem != oem:
+        raise PlanError("device OEM profile changed")
+    current = [path.name for path in profile_files(state.oem)]
+    if current != profiles:
+        raise PlanError("device profiles changed")
+    return current
+
+
 def require_plan_selection(plan: "Plan", state: DeviceState) -> None:
     """Rebuild a plan locally so a hand-edited item cannot reach ADB."""
-    if plan.oem != state.oem:
-        raise PlanError("plan OEM profile does not match the connected device")
-    expected_profiles = [path.name for path in profile_files(state.oem)]
-    if plan.profiles != expected_profiles:
-        raise PlanError("plan profiles do not match the connected device")
+    expected_profiles = require_profile(state, plan.oem, plan.profiles)
     policy = plan_policy(plan)
     broad = policy["broad"]
     # Never fetch a changing community list while authorizing a mutation.  A
@@ -631,6 +638,7 @@ def require_live_plan_target(plan: "Plan", state: DeviceState, package: str) -> 
     """
     require_complete_protection(state)
     require_plan_binding(plan, state)
+    require_profile(state, plan.oem, plan.profiles)
     policy = plan_policy(plan)
     rebuilt = build_plan(state, load_entries(profile_files(state.oem)), load_never(),
                          keep=policy["keep"], remove=policy["remove"],
@@ -920,11 +928,18 @@ def apply_plan(adb: Adb, plan: Plan, state: DeviceState, plan_file: str, allow_u
         # Nothing read before this point authorizes a write.  A launcher or an
         # unresolved essential role that appears while the owner is deciding
         # must stop this batch before its next command.
-        live_state = probe_device(adb)
-        require_live_plan_target(plan, live_state, pkg)
-        live_protected = protected_packages(live_state, load_never())
-        if pkg in live_protected or pkg not in live_state.packages or pkg in live_state.disabled:
-            raise PlanError(f"device state changed before {pkg}; refusing remaining changes")
+        try:
+            live_state = probe_device(adb)
+            require_live_plan_target(plan, live_state, pkg)
+            live_protected = protected_packages(live_state, load_never())
+            if pkg in live_protected or pkg not in live_state.packages or pkg in live_state.disabled:
+                raise PlanError(f"device state changed before {pkg}; refusing remaining changes")
+        except (AdbError, PlanError):
+            if not record.actions:
+                raise
+            record.actions.append(Action(pkg, "disable", False, "live validation failed", False, True))
+            write_json(record_path, record_to_dict(record))
+            break
         # A prior dependent may have refused the disable.  Do not then disable
         # its dependency merely because both packages were in the original plan.
         try:
@@ -1038,11 +1053,19 @@ def enable_package(adb: Adb, pkg: str, method: str) -> Action:
 
 
 def restore_record(adb: Adb, record: Record,
-                   progress: Optional[Callable[[Action], None]] = None) -> List[Action]:
+                   progress: Optional[Callable[[Action], None]] = None,
+                   *, recovery_state: Optional[DeviceState] = None) -> List[Action]:
     results: List[Action] = []
     for action in reversed(record.actions):
         if action.changed is False or action.method not in ("disable", "uninstall-user"):
             continue
+        if recovery_state is not None:
+            live = probe_device(adb)
+            require_record_binding(record, live)
+            require_complete_protection(live)
+            if any(live.props.get(key) != recovery_state.props.get(key)
+                   for key in ("ro.build.display.id", "ro.build.version.sdk")):
+                raise PlanError("firmware changed during recovery")
         result = enable_package(adb, action.package, action.method)
         # Textual enable success is also insufficient during recovery.
         try:
@@ -1062,12 +1085,13 @@ def restore_record(adb: Adb, record: Record,
 def restore_and_verify(adb: Adb, record: Record, before: DeviceState,
                        progress: Optional[Callable[[Action], None]] = None) -> bool:
     """Restore a failed batch and prove both package and essential-role recovery."""
-    results = restore_record(adb, record, progress=progress)
-    if any(not result.ok for result in results):
-        return False
     try:
-        return not verify(before, probe_device(adb))
-    except AdbError:
+        results = restore_record(adb, record, progress=progress, recovery_state=before)
+        after = probe_device(adb)
+        require_record_binding(record, after)
+        require_complete_protection(after)
+        return all(result.ok for result in results) and not verify(before, after)
+    except (AdbError, PlanError):
         return False
 
 
@@ -1360,33 +1384,30 @@ def cmd_apply(args: argparse.Namespace) -> int:
     print(f"Applying; record: {record_path}")
     record = apply_plan(adb, plan, state, args.plan, False, record_path,
                         progress=print_action)
-    after = probe_device(adb)
-    problems = verify(state, after)
+    try:
+        after = probe_device(adb)
+        require_record_binding(record, after)
+        require_complete_protection(after)
+        problems = verify(state, after)
+    except (AdbError, PlanError) as exc:
+        print(f"Final verification failed: {exc}")
+        after = None
+        problems = []
     done = sum(1 for a in record.actions if a.ok and a.method in ("disable", "uninstall-user"))
     failed = [a for a in record.actions if not a.ok]
     print()
-    print(f"Done: {done} disabled, {len(failed)} failed, "
-          f"{len(after.disabled)} packages now disabled on the device.")
+    print(f"Done: {done} disabled, {len(failed)} failed.")
     if failed:
         print("Failed or uncertain (no success is claimed without a live read):")
         for action in failed:
             print(f"  {action.package}: {action.output.splitlines()[0] if action.output else ''}")
-    if problems:
-        print("VERIFY FAILED, restoring:")
+    if after is None or problems or any(a.diverged for a in record.actions):
         for problem in problems:
             print(f"  - {problem}")
         if restore_and_verify(adb, record, state, progress=print_action):
             print("Recovery confirmed.")
         else:
-            print("RECOVERY INCOMPLETE OR UNKNOWN; inspect the device before any further action.")
-        return 1
-    verification_failures = [a for a in record.actions if a.diverged]
-    if verification_failures:
-        print("ACTION VERIFICATION FAILED, restoring confirmed changes:")
-        if restore_and_verify(adb, record, state, progress=print_action):
-            print("Recovery confirmed.")
-        else:
-            print("RECOVERY INCOMPLETE OR UNKNOWN; inspect the device before any further action.")
+            print(f"Recovery pending. Inspect the device and record: {record_path}")
         return 1
     print("Verified: home, keyboard, phone and messaging holders unchanged.")
     optional_unresolved = {key: reason for key, reason in after.unresolved.items()
@@ -1432,6 +1453,11 @@ def cmd_check(args: argparse.Namespace) -> int:
     if not args.fix:
         print("Re-run with --fix to disable them again.")
         return 1
+    oem = state.oem
+    profiles = [path.name for path in profile_files(oem)]
+    require_profile(state, oem, profiles)
+    if record.device.get("oem_profile") != oem:
+        raise PlanError("record OEM profile mismatch")
     if not args.yes and not confirm(f"Disable these {len(undone)} drifted packages now?"):
         print("Not fixed. Re-run with --fix --yes once the owner has agreed.")
         return 2
@@ -1441,6 +1467,7 @@ def cmd_check(args: argparse.Namespace) -> int:
     state = probe_device(adb)
     require_complete_protection(state)
     require_record_binding(record, state)
+    require_profile(state, oem, profiles)
     allowed = {item.package for item in build_plan(
         state, load_entries(profile_files(state.oem)), load_never(),
         uad=uadlist.load(offline=True),
@@ -1459,6 +1486,7 @@ def cmd_check(args: argparse.Namespace) -> int:
         live_state = probe_device(adb)
         require_complete_protection(live_state)
         require_record_binding(record, live_state)
+        require_profile(live_state, oem, profiles)
         live_allowed = {item.package for item in build_plan(
             live_state, load_entries(profile_files(live_state.oem)), load_never(),
             uad=uadlist.load(offline=True),
