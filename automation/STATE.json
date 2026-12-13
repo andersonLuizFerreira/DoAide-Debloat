@@ -1,21 +1,22 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "repository": "andersonLuizFerreira/DoAide-Debloat",
   "enabled": false,
-  "revision": 19,
+  "revision": 20,
   "active_spec": "02",
-  "status": "changes_requested",
+  "stage": "PAUSED",
+  "authorized_agent": "OWNER",
   "pr": 2,
   "branch": "spec/02-seguranca-planos",
   "reviewed_head": "7a63d77f8c6cd647c4d992f33beba1a60ebf4ea7",
+  "delivery_head": null,
   "review_ref": "https://github.com/andersonLuizFerreira/DoAide-Debloat/pull/2#issuecomment-7677950046",
-  "review_round": 7,
-  "max_review_rounds": 1,
-  "merge_policy": "auto_after_technical_review",
-  "physical_device_allowed": false,
+  "correction_round": 1,
+  "historical_review_rounds": 7,
   "completed_specs": [
     "01"
   ],
-  "updated_at": "2026-12-13",
-  "note": "Pausa de migração V2 autorizada pelo proprietário. Preservar PR #2 e rodada histórica; não executar nem mesclar."
+  "approved_head": null,
+  "resume_stage": "CORRECTION",
+  "note": "Migração: único pedido legado ainda não entregue. Sem nova auditoria nem nova rodada; após entrega, VERIFICATION. Não ativar antes de configurar e validar os agentes."
 }

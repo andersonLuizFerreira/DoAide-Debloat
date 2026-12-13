@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "repository",
+    "enabled",
+    "revision",
+    "active_spec",
+    "stage",
+    "authorized_agent",
+    "correction_round",
+    "completed_specs"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 2
+    },
+    "repository": {
+      "const": "andersonLuizFerreira/DoAide-Debloat"
+    },
+    "enabled": {
+      "type": "boolean"
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "active_spec": {
+      "type": "string",
+      "pattern": "^0[1-7]$"
+    },
+    "stage": {
+      "enum": [
+        "IMPLEMENTATION",
+        "AUDIT",
+        "CORRECTION",
+        "VERIFICATION",
+        "MERGE_PENDING",
+        "MERGED",
+        "BLOCKED",
+        "COMPLETED",
+        "PAUSED"
+      ]
+    },
+    "authorized_agent": {
+      "enum": [
+        "CODEX",
+        "WORK_AUDITOR",
+        "WORK_VERIFIER",
+        "OWNER",
+        "NONE"
+      ]
+    },
+    "correction_round": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "completed_specs": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^0[1-7]$"
+      }
+    },
+    "delivery_head": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "approved_head": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[0-9a-f]{40}$"
+    }
+  }
+}

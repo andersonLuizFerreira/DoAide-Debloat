@@ -1,0 +1,58 @@
+{
+  "schema_version": 2,
+  "max_correction_rounds": 1,
+  "accept_medium_low": true,
+  "mandatory_requirements_block": true,
+  "physical_device_allowed": false,
+  "auto_merge": true,
+  "roles": {
+    "IMPLEMENTATION": "CODEX",
+    "AUDIT": "WORK_AUDITOR",
+    "CORRECTION": "CODEX",
+    "VERIFICATION": "WORK_VERIFIER",
+    "MERGE_PENDING": "WORK_VERIFIER",
+    "MERGED": "WORK_VERIFIER",
+    "BLOCKED": "OWNER",
+    "COMPLETED": "NONE",
+    "PAUSED": "OWNER"
+  },
+  "transitions": {
+    "IMPLEMENTATION": [
+      "AUDIT",
+      "BLOCKED"
+    ],
+    "AUDIT": [
+      "CORRECTION",
+      "MERGE_PENDING",
+      "BLOCKED"
+    ],
+    "CORRECTION": [
+      "VERIFICATION",
+      "BLOCKED"
+    ],
+    "VERIFICATION": [
+      "MERGE_PENDING",
+      "BLOCKED"
+    ],
+    "MERGE_PENDING": [
+      "MERGED",
+      "BLOCKED"
+    ],
+    "MERGED": [
+      "IMPLEMENTATION",
+      "COMPLETED",
+      "BLOCKED"
+    ],
+    "BLOCKED": [
+      "PAUSED"
+    ],
+    "PAUSED": [
+      "CORRECTION",
+      "VERIFICATION",
+      "IMPLEMENTATION",
+      "AUDIT",
+      "BLOCKED"
+    ],
+    "COMPLETED": []
+  }
+}

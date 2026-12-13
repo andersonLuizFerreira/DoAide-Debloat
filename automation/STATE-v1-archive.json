@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "repository": "andersonLuizFerreira/DoAide-Debloat",
+  "enabled": false,
+  "revision": 19,
+  "active_spec": "02",
+  "status": "changes_requested",
+  "pr": 2,
+  "branch": "spec/02-seguranca-planos",
+  "reviewed_head": "7a63d77f8c6cd647c4d992f33beba1a60ebf4ea7",
+  "review_ref": "https://github.com/andersonLuizFerreira/DoAide-Debloat/pull/2#issuecomment-7677950046",
+  "review_round": 7,
+  "max_review_rounds": 1,
+  "merge_policy": "auto_after_technical_review",
+  "physical_device_allowed": false,
+  "completed_specs": [
+    "01"
+  ],
+  "updated_at": "2026-12-13",
+  "note": "Pausa de migração V2 autorizada pelo proprietário. Preservar PR #2 e rodada histórica; não executar nem mesclar."
+}
