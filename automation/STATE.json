@@ -2,14 +2,14 @@
   "schema_version": 1,
   "repository": "andersonLuizFerreira/DoAide-Debloat",
   "enabled": true,
-  "revision": 13,
+  "revision": 14,
   "active_spec": "02",
   "status": "changes_requested",
   "pr": 2,
   "branch": "spec/02-seguranca-planos",
-  "reviewed_head": "88db13c915ba1eac757f2190d02127ad7e278538",
-  "review_ref": "https://github.com/andersonLuizFerreira/DoAide-Debloat/pull/2#issuecomment-7677233232",
-  "review_round": 3,
+  "reviewed_head": "1862d4ee2cc41d20cab1709dc79111fcf9eb0349",
+  "review_ref": "https://github.com/andersonLuizFerreira/DoAide-Debloat/pull/2#issuecomment-7677407287",
+  "review_round": 4,
   "max_review_rounds": 50,
   "merge_policy": "auto_after_technical_review",
   "physical_device_allowed": false,
@@ -17,5 +17,5 @@
     "01"
   ],
   "updated_at": "2026-12-13",
-  "note": "SPEC 02, PR #2, rodada 3. Corrigir divergências entre resposta e estado real em apply, dependências indeterminadas e mutações alternativas no Motorola. CI não comprovado. Sem homologação física."
+  "note": "SPEC 02, PR #2, rodada 4. Corrigir dependências do lote efetivo, parent restore e perfil inconclusivo, validação de metadados e confirmação da recuperação. CI não comprovado. Sem homologação física."
 }
