@@ -1,11 +1,11 @@
 {
   "schema_version": 2,
   "repository": "andersonLuizFerreira/DoAide-Debloat",
-  "enabled": true,
-  "revision": 23,
+  "enabled": false,
+  "revision": 24,
   "active_spec": "02",
-  "stage": "VERIFICATION",
-  "authorized_agent": "WORK_VERIFIER",
+  "stage": "BLOCKED",
+  "authorized_agent": "OWNER",
   "pr": 2,
   "branch": "spec/02-seguranca-planos",
   "reviewed_head": "7a63d77f8c6cd647c4d992f33beba1a60ebf4ea7",
@@ -18,5 +18,5 @@
   ],
   "approved_head": null,
   "resume_stage": null,
-  "note": "Piloto supervisionado autorizado pelo proprietário até o merge do PR #2 ou BLOCKED. Dispensa de homologação formal prévia conforme WORKFLOW.md; controles operacionais e critérios de merge preservados. Sem nova auditoria ou correção."
+  "note": "SPEC 02 / PR #2: verificacao independente em Windows com ADB simulado confirmou 127 testes e o validador offline no HEAD 33174c04978ed062cc5415ca14290c0aa77e5314. O workflow CI esta configurado, mas o GitHub Actions mostra zero execucoes e o PR tem zero checks para a entrega. Bloqueado por ausencia de evidencia de CI exigida pelo protocolo. Rodada unica preservada."
 }
