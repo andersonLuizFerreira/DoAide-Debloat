@@ -2,18 +2,20 @@
   "schema_version": 1,
   "repository": "andersonLuizFerreira/DoAide-Debloat",
   "enabled": true,
-  "revision": 9,
-  "active_spec": "01",
-  "status": "awaiting_owner_merge",
-  "pr": 1,
-  "branch": "spec/01-android10",
-  "reviewed_head": "e644e33b10ee752d265bc259e430825ea9b3edf6",
-  "review_ref": "https://github.com/andersonLuizFerreira/DoAide-Debloat/pull/1#pullrequestreview-6320905583",
-  "review_round": 7,
+  "revision": 10,
+  "active_spec": "02",
+  "status": "authorized",
+  "pr": null,
+  "branch": "spec/02-seguranca-planos",
+  "reviewed_head": null,
+  "review_ref": null,
+  "review_round": 0,
   "max_review_rounds": 50,
-  "merge_policy": "manual_owner_approval",
+  "merge_policy": "auto_after_technical_review",
   "physical_device_allowed": false,
-  "completed_specs": [],
+  "completed_specs": [
+    "01"
+  ],
   "updated_at": "2026-12-13",
-  "note": "SPEC 01 aprovada tecnicamente após 7 pedidos de correção. Revisor executou 105 testes e validador offline com sucesso. CI remoto não confirmado. Aguardando conferência de Checks, autorização e merge manual pelo proprietário. Sem homologação física."
+  "note": "PR #1 mesclado pelo proprietário em 80d5618, HEAD aprovado e644e33. SPEC 02 autorizada. Merge automático pelo revisor conforme REVIEWER.md. Sem homologação física."
 }

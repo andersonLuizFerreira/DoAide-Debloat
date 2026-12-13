@@ -1,5 +1,5 @@
 # SPEC 01 — Compatibilidade Android 10/API 29
-Status: Em revisão | Dependências: nenhuma
+Status: Mesclada (#1) | Dependências: nenhuma
 
 ## Problema
 `probe_device()` aceita tokens de respostas `Unknown` / `Unknown command: get-role-holders` como pacotes e impede fallback, provocando rollback espúrio. Referências: upstream PR #1 e #5, relatos Motorola Moto G8 Plus e Samsung SM-J400M.
