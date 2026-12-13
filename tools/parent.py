@@ -983,15 +983,38 @@ def record_from_dict(data: Dict[str, object]) -> ParentRecord:
             core.require_valid_package(pkg, "parent record component package")
         if change.kind == "revoke" and change.detail not in SENSITIVE:
             raise core.PlanError("invalid parent record permission")
-        if not all(isinstance(key, str) and (value is None or
-                                             (isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.-]+", value)))
-                   for key, value in change.before.items()):
+        if not _valid_prior_state(change):
             raise core.PlanError("invalid parent record prior state")
         changes.append(change)
     return ParentRecord(created=str(data.get("created", "")), device=dict(data.get("device", {})),  # type: ignore[arg-type]
                         audit_file=str(data.get("audit_file", "")),
                          changes=changes,
                         debugging_off=bool(data.get("debugging_off", False)))
+
+
+def _valid_prior_state(change: Change) -> bool:
+    """Validate exactly the values an undo routine will later pass to ADB.
+
+    Accessibility/listener settings legitimately contain component names with
+    '/', ':' and '$'; package/mode arguments remain deliberately narrower.
+    """
+    before = change.before
+    if change.kind == "install":
+        return (set(before) <= {"package", "uid"} and all(
+            value is None or (isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.-]+", value))
+            for value in before.values()))
+    if change.kind == "revoke":
+        return before == {"granted": "true"}
+    if change.kind == "unknown-sources":
+        return set(before) <= {"value"} and before.get("value") in (None, "0", "1")
+    if change.kind in {"accessibility", "listener"}:
+        value = before.get("value")
+        if set(before) != {"value"} or not isinstance(value, str):
+            return False
+        return all("/" in component and all(re.fullmatch(r"[A-Za-z0-9_.$]+", part)
+                                              for part in component.split("/", 1))
+                   for component in split_components(value))
+    return change.kind == "disable" and not before
 
 
 # --------------------------------------------------------------------------- card and finish

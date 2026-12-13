@@ -495,6 +495,19 @@ class PlanTests(unittest.TestCase):
         with self.assertRaisesRegex(debloat.PlanError, "needed by enabled package"):
             debloat._require_effective_dependencies(state, {"com.glance.internet"}, uad)
 
+    def test_dependency_order_disables_dependent_before_its_dependency_and_rejects_cycles(self):
+        uad = {
+            "com.glance.internet": {"neededBy": ["com.samsung.android.app.tips"]},
+            "com.samsung.android.app.tips": {"neededBy": []},
+        }
+        order = debloat.dependency_safe_order(
+            self.state, ["com.glance.internet", "com.samsung.android.app.tips"], uad)
+        self.assertEqual(order, ["com.samsung.android.app.tips", "com.glance.internet"])
+        uad["com.samsung.android.app.tips"]["neededBy"] = ["com.glance.internet"]
+        with self.assertRaisesRegex(debloat.PlanError, "cycle"):
+            debloat.dependency_safe_order(
+                self.state, ["com.glance.internet", "com.samsung.android.app.tips"], uad)
+
     def test_broad_uses_community_recommended_only(self):
         uad = {
             "com.oem.unknownthing": {"list": "Oem", "removal": "Recommended", "description": "Some OEM thing\nmore"},

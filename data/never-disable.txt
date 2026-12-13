@@ -74,6 +74,11 @@ com.google.android.ext.services
 com.google.android.ext.shared
 com.google.android.overlay.modules*
 com.google.android.modulemetadata
+com.android.systemupdate
+com.google.android.systemupdate
+com.google.android.onetimeinitializer
+com.google.android.backuptransport
+com.google.android.gsf.login
 com.google.android.apps.messaging
 com.google.android.dialer
 com.google.android.contacts

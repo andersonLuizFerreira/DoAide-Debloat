@@ -442,6 +442,19 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(set(fake.secure["enabled_notification_listeners"].split(":")),
                          set(listeners_before.split(":")))
 
+    def test_parent_record_round_trip_keeps_component_prior_state_for_restore(self):
+        fake = mum_phone()
+        before = fake.secure["enabled_accessibility_services"]
+        fake.secure["enabled_accessibility_services"] = TALKBACK
+        state = debloat.probe_device(make(fake))
+        change = parent.Change(f"accessibility:{A11Y}", "accessibility", A11Y, "", "done",
+                               {"value": before}, "removed")
+        record = parent.ParentRecord("now", state.summary(), "", [change])
+        restored_record = parent.record_from_dict(json.loads(json.dumps(parent.record_to_dict(record))))
+        results = parent.restore_record(make(fake), restored_record)
+        self.assertEqual([result.status for result in results], ["done"])
+        self.assertIn(A11Y, fake.secure["enabled_accessibility_services"])
+
     def test_legacy_unknown_sources_switch_off_and_back(self):
         fake = mum_phone(sdk="25")
         fake.secure["install_non_market_apps"] = "1"

@@ -1,5 +1,5 @@
 # SPEC 02 — Proteção e aplicação fail-closed
-Status: Em revisão (rodada 4) | Dependência: 01
+Status: Em revisão (rodada 5) | Dependência: 01
 
 ## Requisitos
 - Política conservadora centralizada aplicada em `plan`, `apply`, `check --fix` e demais caminhos de mutação do fork. Desabilitar fluxo de desinstalação de usuário e impedir `--broad` no fluxo Motorola. Modos parent/xray fora do escopo e sem uso automático; impedir modos de modificação alternativos de contornar política.
@@ -107,3 +107,24 @@ Testes para pacote protegido, plano/record de outro dispositivo, hash ausente, i
   `python tools/validate_lists.py`,
   `python -m py_compile tools/debloat.py tools/parent.py tools/xray.py` e
   `git diff --check`, todos aprovados. Homologação física não foi realizada.
+
+## Evidências — rodada 6
+
+- A ordem do lote agora é topológica: dependentes são desativados antes de suas
+  dependências. Ciclos são recusados, e uma recusa do dependente bloqueia a
+  dependência ainda habilitada. A mesma ordem é usada para `check --fix`.
+- Registros de parent validam o estado anterior por tipo. Componentes válidos
+  de acessibilidade/listener, inclusive `/`, `:` e `$`, continuam restauráveis;
+  argumentos de pacote, permissão e configurações mantêm validação estrita.
+- Após rollback de `apply`, o resultado é distinguido entre recuperação
+  comprovada e recuperação incompleta/desconhecida, incluindo releitura das
+  funções essenciais. A lista local `never-disable` reforça componentes Android
+  de atualização, inicialização, backup e autenticação Google sem inferir
+  pacotes por marca.
+- Homologação física não foi realizada.
+
+  Validação da rodada 6 em Windows, apenas ADB simulado:
+  `python -m unittest discover -s tests -v` (121 testes),
+  `python tools/validate_lists.py`,
+  `python -m py_compile tools/debloat.py tools/parent.py tools/xray.py` e
+  `git diff --check`, todos aprovados.

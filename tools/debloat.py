@@ -729,7 +729,8 @@ def build_plan(state: DeviceState, entries: Sequence[Entry], never_patterns: Seq
                 items[pkg] = PlanItem(pkg, "community", uadlist.first_line(meta["description"]),
                                       "uad")
 
-    _require_effective_dependencies(state, set(items), uad)
+    dependency_order = dependency_safe_order(
+        state, [item.package for item in sorted(items.values(), key=lambda i: (i.category, i.package))], uad)
     for item in items.values():
         meta = uadlist.info(uad, item.package)
         if state.oem == "motorola" and not uadlist.has_complete_safety_metadata(uad, item.package):
@@ -754,7 +755,7 @@ def build_plan(state: DeviceState, entries: Sequence[Entry], never_patterns: Seq
         oem=state.oem,
         profiles=list(profiles) or [path.name for path in profile_files(state.oem)],
         protected=protected,
-        items=sorted(items.values(), key=lambda i: (i.category, i.package)),
+        items=[items[package] for package in dependency_order],
         questions=questions,
         warnings=warnings,
         skipped=skipped,
@@ -774,6 +775,34 @@ def _require_effective_dependencies(state: DeviceState, targets: Set[str],
         for needer in meta["neededBy"]:
             if needer in state.packages and needer not in state.disabled and needer not in targets:
                 raise PlanError(f"{package} is needed by enabled package {needer}")
+
+
+def dependency_safe_order(state: DeviceState, targets: Sequence[str],
+                          uad: Optional[Dict[str, dict]]) -> List[str]:
+    """Put dependents before dependencies, rejecting cycles fail-closed."""
+    target_set = set(targets)
+    _require_effective_dependencies(state, target_set, uad)
+    ordered: List[str] = []
+    visiting: Set[str] = set()
+    visited: Set[str] = set()
+
+    def visit(package: str) -> None:
+        if package in visited:
+            return
+        if package in visiting:
+            raise PlanError("dependency cycle in selected batch; refusing selection")
+        visiting.add(package)
+        meta = uadlist.info(uad, package)
+        for dependent in sorted(meta["neededBy"] if meta else []):
+            if dependent in target_set and dependent in state.packages and dependent not in state.disabled:
+                visit(dependent)
+        visiting.remove(package)
+        visited.add(package)
+        ordered.append(package)
+
+    for package in targets:
+        visit(package)
+    return ordered
 
 
 def plan_to_dict(plan: Plan) -> Dict[str, object]:
@@ -866,6 +895,7 @@ def apply_plan(adb: Adb, plan: Plan, state: DeviceState, plan_file: str, allow_u
     require_complete_protection(state)
     require_plan_binding(plan, state)
     require_plan_selection(plan, state)
+    dependency_metadata = uadlist.load(offline=True)
     write_json(record_path, record_to_dict(record))
     for item in plan.items:
         pkg = item.package
@@ -873,6 +903,17 @@ def apply_plan(adb: Adb, plan: Plan, state: DeviceState, plan_file: str, allow_u
         # an unsafe device-state change, not an item to silently skip.
         if pkg in live_protected or pkg not in state.packages or pkg in state.disabled:
             raise PlanError(f"device state changed before {pkg}; refusing remaining changes")
+        # A prior dependent may have refused the disable.  Do not then disable
+        # its dependency merely because both packages were in the original plan.
+        try:
+            _require_effective_dependencies(probe_device(adb), {pkg}, dependency_metadata)
+        except PlanError as exc:
+            action = Action(pkg, "disable", False, str(exc), False, True)
+            record.actions.append(action)
+            write_json(record_path, record_to_dict(record))
+            if progress:
+                progress(action)
+            break
         reported = disable_package(adb, pkg, allow_uninstall)
         # Text is only a hint.  Always read the actual result, including when
         # Android reported a refusal: a vendor may have changed the package
@@ -994,6 +1035,18 @@ def restore_record(adb: Adb, record: Record,
         if progress:
             progress(result)
     return results
+
+
+def restore_and_verify(adb: Adb, record: Record, before: DeviceState,
+                       progress: Optional[Callable[[Action], None]] = None) -> bool:
+    """Restore a failed batch and prove both package and essential-role recovery."""
+    results = restore_record(adb, record, progress=progress)
+    if any(not result.ok for result in results):
+        return False
+    try:
+        return not verify(before, probe_device(adb))
+    except AdbError:
+        return False
 
 
 def restore_from_backup(adb: Adb, backup: Dict[str, object], state: DeviceState,
@@ -1293,19 +1346,25 @@ def cmd_apply(args: argparse.Namespace) -> int:
     print(f"Done: {done} disabled, {len(failed)} failed, "
           f"{len(after.disabled)} packages now disabled on the device.")
     if failed:
-        print("Failed (left as they were):")
+        print("Failed or uncertain (no success is claimed without a live read):")
         for action in failed:
             print(f"  {action.package}: {action.output.splitlines()[0] if action.output else ''}")
     if problems:
         print("VERIFY FAILED, restoring:")
         for problem in problems:
             print(f"  - {problem}")
-        restore_record(adb, record, progress=print_action)
+        if restore_and_verify(adb, record, state, progress=print_action):
+            print("Recovery confirmed.")
+        else:
+            print("RECOVERY INCOMPLETE OR UNKNOWN; inspect the device before any further action.")
         return 1
     verification_failures = [a for a in record.actions if a.diverged]
     if verification_failures:
         print("ACTION VERIFICATION FAILED, restoring confirmed changes:")
-        restore_record(adb, record, progress=print_action)
+        if restore_and_verify(adb, record, state, progress=print_action):
+            print("Recovery confirmed.")
+        else:
+            print("RECOVERY INCOMPLETE OR UNKNOWN; inspect the device before any further action.")
         return 1
     print("Verified: home, keyboard, phone and messaging holders unchanged.")
     optional_unresolved = {key: reason for key, reason in after.unresolved.items()
@@ -1366,7 +1425,10 @@ def cmd_check(args: argparse.Namespace) -> int:
         profiles=[path.name for path in profile_files(state.oem)]).items}
     if any(action.package not in allowed for action in undone):
         raise PlanError("record drift is not eligible under the current conservative policy")
-    _require_effective_dependencies(state, {action.package for action in undone}, uadlist.load(offline=True))
+    dependency_metadata = uadlist.load(offline=True)
+    dependency_order = dependency_safe_order(state, [action.package for action in undone], dependency_metadata)
+    undone_by_package = {action.package: action for action in undone}
+    undone = [undone_by_package[package] for package in dependency_order]
     live_protected = protected_packages(state, load_never())
     fixed = 0
     for action in undone:
