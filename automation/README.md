@@ -11,7 +11,7 @@ O GitHub é a fonte de verdade para coordenação, não um executor. O revisor C
 - `completed`: todas as specs de desenvolvimento mescladas, sem homologação física automática; pausar tarefas.
 - `enabled: false`: parada global.
 
-O revisor é o único escritor automático do estado. Incrementar revision a cada transição, usar leitura de SHA atual e atualização sem force. Estado é versionado em main; não modificar em branches de implementação. Cada tarefa tem identidade (SPEC, PR, SHA, revisão). Um PR por SPEC; não iniciar próxima antes de merge confirmado e liberação em STATE. Até três rodadas de correção solicitadas por SPEC; bloqueios recorrentes exigem intervenção do proprietário. Não reabrir PR fechado sem autorização.
+O revisor é o único escritor automático do estado. Incrementar revision a cada transição, usar leitura de SHA atual e atualização sem force. Estado é versionado em main; não modificar em branches de implementação. Cada tarefa tem identidade (SPEC, PR, SHA, revisão). Um PR por SPEC; não iniciar próxima antes de merge confirmado e liberação em STATE. Até 50 rodadas (`max_review_rounds` em `STATE.json`) de correção solicitadas por SPEC; bloqueios recorrentes exigem intervenção do proprietário. Não reabrir PR fechado sem autorização.
 
 ## Inicialização
 O PR 1 está aberto e revisado com correções solicitadas; o estado inicial referencia o commit e a revisão já publicados. O desenvolvedor deve usar a instrução em `PROMPT-AGENDAMENTO-CODEX.md`, não executar a limpeza do celular. O revisor usa `REVIEWER.md`.
