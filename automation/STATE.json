@@ -2,14 +2,14 @@
   "schema_version": 2,
   "repository": "andersonLuizFerreira/DoAide-Debloat",
   "enabled": true,
-  "revision": 21,
+  "revision": 22,
   "active_spec": "02",
-  "stage": "CORRECTION",
-  "authorized_agent": "CODEX",
+  "stage": "VERIFICATION",
+  "authorized_agent": "WORK_VERIFIER",
   "pr": 2,
   "branch": "spec/02-seguranca-planos",
   "reviewed_head": "7a63d77f8c6cd647c4d992f33beba1a60ebf4ea7",
-  "delivery_head": null,
+  "delivery_head": "33174c04978ed062cc5415ca14290c0aa77e5314",
   "review_ref": "https://github.com/andersonLuizFerreira/DoAide-Debloat/pull/2#issuecomment-7677950046",
   "correction_round": 1,
   "historical_review_rounds": 7,
@@ -18,5 +18,5 @@
   ],
   "approved_head": null,
   "resume_stage": null,
-  "note": "OWNER autorizou piloto supervisionado até o próximo merge. Somente correção legada pendente; sem nova auditoria ou rodada. Preservar critérios de segurança, validação e condições de merge; se impedimento, bloquear. Gatilhos e proteção de transições ainda não homologados."
+  "note": "Correção legada entregue no PR #2 conforme parecer 7677950046. Piloto supervisionado até o próximo merge. Sem nova auditoria ou rodada. Gatilhos e proteção de transições ainda não homologados."
 }
