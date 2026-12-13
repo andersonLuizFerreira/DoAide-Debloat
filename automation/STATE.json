@@ -2,14 +2,14 @@
   "schema_version": 1,
   "repository": "andersonLuizFerreira/DoAide-Debloat",
   "enabled": true,
-  "revision": 14,
+  "revision": 15,
   "active_spec": "02",
   "status": "changes_requested",
   "pr": 2,
   "branch": "spec/02-seguranca-planos",
-  "reviewed_head": "1862d4ee2cc41d20cab1709dc79111fcf9eb0349",
-  "review_ref": "https://github.com/andersonLuizFerreira/DoAide-Debloat/pull/2#issuecomment-7677407287",
-  "review_round": 4,
+  "reviewed_head": "9adb1b7b847a2d9b3dd2a666ade0ba61ae343769",
+  "review_ref": "https://github.com/andersonLuizFerreira/DoAide-Debloat/pull/2#issuecomment-7677574024",
+  "review_round": 5,
   "max_review_rounds": 50,
   "merge_policy": "auto_after_technical_review",
   "physical_device_allowed": false,
@@ -17,5 +17,5 @@
     "01"
   ],
   "updated_at": "2026-12-13",
-  "note": "SPEC 02, PR #2, rodada 4. Corrigir dependências do lote efetivo, parent restore e perfil inconclusivo, validação de metadados e confirmação da recuperação. CI não comprovado. Sem homologação física."
+  "note": "SPEC 02, PR #2, rodada 5. Corrigir ordem e recusas em lotes com dependências, leitura de registros parent, confirmação da recuperação e proteções essenciais. CI não comprovado. Sem homologação física."
 }
