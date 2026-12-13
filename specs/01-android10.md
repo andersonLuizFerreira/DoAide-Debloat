@@ -138,3 +138,18 @@ validada somente com ADB simulado.
   aprovado (8 perfis, 217 entradas e 229 padrões `never-disable`); `python -m
   compileall -q tools tests` e `git diff --check` — aprovados. CI remoto continua
   não confirmado e não foi declarado aprovado.
+
+### Ajustes da revisão técnica — rodada 7
+
+- A leitura de Home agora reconhece metadados pelo formato do componente, sem
+  descartar um pacote instalado cujo nome comece por `priority`. Todos os
+  componentes candidatos são validados integralmente; dois pacotes instalados
+  distintos tornam a leitura inconclusiva, em vez de escolher o último.
+- Testes fake ADB cobrem o prefixo `priority` com e sem metadados, ambas as
+  ordens de candidatos conflitantes e a revalidação de `apply`. No caso
+  ambíguo, `apply` recusa antes de `pm disable-user` e não emite `Verified`.
+- Em 13/12/2026, sem aparelho físico: `python -m unittest discover -s tests -v`
+  — 105 testes aprovados; `python tools/validate_lists.py` — aprovado (8 perfis,
+  217 entradas e 229 padrões `never-disable`); `python -m compileall -q tools
+  tests` e `git diff --check` — aprovados. CI remoto continua não confirmado e
+  não foi declarado aprovado.

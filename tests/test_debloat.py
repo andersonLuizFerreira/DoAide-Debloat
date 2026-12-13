@@ -277,6 +277,30 @@ class ProbeTests(unittest.TestCase):
                 self.assertEqual(state.home, package)
                 self.assertNotIn("home", state.unresolved)
 
+    def test_home_accepts_priority_package_prefix_with_or_without_metadata(self):
+        package = "priority.example.launcher"
+        for metadata in ("", "priority=0 preferredOrder=0\n"):
+            with self.subTest(metadata=bool(metadata)):
+                fake = FakeDevice(
+                    packages=BASE_PACKAGES + [package],
+                    home_response=(0, metadata + package + "/.LauncherActivity\n"),
+                )
+                state = debloat.probe_device(make(fake))
+                self.assertEqual(state.home, package)
+                self.assertNotIn("home", state.unresolved)
+
+    def test_home_conflicting_installed_components_are_inconclusive(self):
+        second_home = "com.glance.internet"
+        for components in ((HOME, second_home), (second_home, HOME)):
+            with self.subTest(components=components):
+                fake = FakeDevice(home_response=(
+                    0, "\n".join(f"{package}/.Launcher" for package in components) + "\n"))
+                state = debloat.probe_device(make(fake))
+                self.assertIsNone(state.home)
+                self.assertIn("home", state.unresolved)
+                with self.assertRaises(debloat.PlanError):
+                    debloat.require_complete_protection(state)
+
     def test_home_rejects_diagnostic_even_when_a_component_is_present(self):
         fake = FakeDevice(
             packages=BASE_PACKAGES + ["com.example.errorfree"],
@@ -810,6 +834,28 @@ class CliTests(unittest.TestCase):
                 self.assertFalse(any(cmd.startswith("pm disable-user") for cmd in fake.log))
             finally:
                 debloat.BACKUP_DIR = old_backup_dir
+
+    def test_ambiguous_home_revalidation_blocks_apply_before_any_mutation(self):
+        for components in (("com.glance.internet", HOME), (HOME, "com.glance.internet")):
+            with self.subTest(components=components), tempfile.TemporaryDirectory() as tmp:
+                fake = FakeDevice(props=ANDROID10_PROPS)
+                old_backup_dir = debloat.BACKUP_DIR
+                debloat.BACKUP_DIR = Path(tmp)
+                try:
+                    plan_path = Path(tmp) / "ambiguous-home-plan.json"
+                    rc, text = self.run_cli(fake, ["plan", "--no-uad", "--out", str(plan_path)])
+                    self.assertEqual(rc, 0, text)
+                    fake.home_response = (
+                        0, "\n".join(f"{package}/.Launcher" for package in components) + "\n")
+                    before = [cmd for cmd in fake.log if cmd.startswith("pm disable-user")]
+                    rc, text = self.run_cli(fake, ["apply", "--plan", str(plan_path), "--yes"])
+                    self.assertEqual(rc, 1, text)
+                    self.assertIn("essential device protection state is incomplete", text)
+                    self.assertNotIn("Verified", text)
+                    self.assertEqual([cmd for cmd in fake.log if cmd.startswith("pm disable-user")], before)
+                    self.assertTrue(fake.packages["com.glance.internet"]["enabled"])
+                finally:
+                    debloat.BACKUP_DIR = old_backup_dir
 
     def test_unknown_role_uses_fallback_or_blocks_apply_before_mutation(self):
         for role, holder, setting in (

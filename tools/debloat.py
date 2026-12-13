@@ -344,11 +344,18 @@ def probe_device(adb: Adb) -> DeviceState:
     if error:
         unresolved["home"] = error
     else:
-        candidates = [line.strip() for line in out.splitlines()
-                      if "/" in line and not line.lstrip().lower().startswith("priority")]
-        if candidates:
-            home = installed_package(candidates[-1], packages, component_required=True)
-        if not home:
+        # Metadata from ``resolve-activity --brief`` has no slash, whereas a
+        # flattened component always does. Do not classify a component by its
+        # package prefix: ``priority.example.launcher/.Launcher`` is valid.
+        candidates = [line.strip() for line in out.splitlines() if "/" in line]
+        homes = [installed_package(candidate, packages, component_required=True)
+                 for candidate in candidates]
+        installed_homes = {candidate for candidate in homes if candidate}
+        if homes and all(homes) and len(installed_homes) == 1:
+            home = installed_homes.pop()
+        elif len(installed_homes) > 1:
+            unresolved["home"] = "multiple conflicting installed home packages in response"
+        else:
             unresolved["home"] = "no valid installed home package in response"
 
     ime = None
