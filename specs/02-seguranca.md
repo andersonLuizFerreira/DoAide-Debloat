@@ -1,5 +1,5 @@
 # SPEC 02 — Proteção e aplicação fail-closed
-Status: Em revisão (rodada 1) | Dependência: 01
+Status: Em revisão (rodada 2) | Dependência: 01
 
 ## Requisitos
 - Política conservadora centralizada aplicada em `plan`, `apply`, `check --fix` e demais caminhos de mutação do fork. Desabilitar fluxo de desinstalação de usuário e impedir `--broad` no fluxo Motorola. Modos parent/xray fora do escopo e sem uso automático; impedir modos de modificação alternativos de contornar política.
@@ -43,3 +43,22 @@ Testes para pacote protegido, plano/record de outro dispositivo, hash ausente, i
 - Limites: `never-disable` permanece deliberadamente baseado em lista e leitura
   ao vivo, sem inferência por nome de fabricante; homologação física continua
   separada e não foi realizada.
+
+## Evidências — rodada 3
+
+- A aplicação agora lê o estado real após toda tentativa de desativação. Caso
+  uma mudança seja confirmada mas a verificação das funções essenciais falhe,
+  ela continua registrada como recuperável, o lote para e o CLI restaura as
+  mudanças confirmadas; resposta textual favorável sem alteração real falha.
+- `check --fix` reconfere o aparelho após cada ação e interrompe na primeira
+  divergência. A seleção conservadora usa os metadados UAD apenas do cache
+  local quando disponíveis e não permite que `--remove` transforme pacote
+  instalado, porém não classificado no perfil local, em candidato.
+- No fluxo Motorola, mutações de permissões, acessibilidade e notificações do
+  modo `parent` também são recusadas para não criar caminho alternativo ao
+  plano revisado. Não há acesso a aparelho físico.
+- Testes offline executados em Windows, somente com ADB simulado:
+  `python -m unittest discover -s tests -v` (110 testes),
+  `python tools/validate_lists.py`,
+  `python -m py_compile tools/debloat.py tools/parent.py tools/xray.py` e
+  `git diff --check`.

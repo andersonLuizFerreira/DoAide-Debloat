@@ -891,6 +891,8 @@ def apply_fix(adb: core.Adb, fix: Fix, state: core.DeviceState, protected: Dict[
     if applier is None:
         return _change(fix, "skipped", output=f"unknown kind of change: {fix.kind}")
     pkg = component_package(fix.target)
+    if state.oem == "motorola" and fix.kind in TOUCHES_APP:
+        return _change(fix, "skipped", output="refused: Motorola mutations stay in the reviewed debloat plan flow")
     if fix.kind in TOUCHES_APP and pkg in protected:
         return _change(fix, "skipped", output=f"refused: {protected[pkg]}")
     return applier(adb, fix, state)

@@ -5,6 +5,7 @@ Run:  python3 -m unittest discover -s tests -v     (stdlib only; pytest also wor
 from __future__ import annotations
 
 import json
+import argparse
 import os
 import re
 import shlex
@@ -68,13 +69,14 @@ class FakeDevice:
 
     def __init__(self, props=None, packages=None, disabled=(), refuse_disable=(), serial="FAKE123",
                  roles=True, refuse_style="samsung", role_responses=None, settings=None,
-                 home_response=None):
+                 home_response=None, pretend_disable=()):
         self.props = dict(props or SAMSUNG_PROPS)
         self.packages = {p: {"installed": True, "enabled": True} for p in (packages or BASE_PACKAGES)}
         for p in disabled:
             self.packages[p]["enabled"] = False
         self.refuse_disable = set(refuse_disable)
         self.refuse_style = refuse_style
+        self.pretend_disable = set(pretend_disable)
         self.serial = serial
         self.roles_supported = roles
         self.role_responses = role_responses or {}
@@ -146,6 +148,8 @@ class FakeDevice:
                 if self.refuse_style == "coloros":   # seen on OxygenOS 16: exit 0, state unchanged
                     return 0, f"Package {pkg} new state: default\n"
                 return 0, f"Error: java.lang.SecurityException: Cannot disable a protected package: {pkg}\n"
+            if pkg in self.pretend_disable:
+                return 0, f"Package {pkg} new state: disabled-user\n"
             self.packages[pkg]["enabled"] = False
             return 0, f"Package {pkg} new state: disabled-user\n"
         if parts[:2] == ["pm", "enable"]:
@@ -444,9 +448,9 @@ class PlanTests(unittest.TestCase):
         with self.assertRaises(debloat.PlanError):
             self.plan(remove=["com.samsung.android.kgclient"])
 
-    def test_remove_of_unlisted_installed_package_is_allowed(self):
-        plan = self.plan(remove=["com.example.thirdparty"])
-        self.assertIn("com.example.thirdparty", plan.packages())
+    def test_remove_of_unlisted_installed_package_is_refused(self):
+        with self.assertRaisesRegex(debloat.PlanError, "not classified"):
+            self.plan(remove=["com.example.thirdparty"])
         plan2 = self.plan(remove=["com.not.installed"])
         self.assertNotIn("com.not.installed", plan2.packages())
         self.assertTrue(any("not installed" in w for w in plan2.warnings))
@@ -619,6 +623,27 @@ class ApplyRestoreTests(unittest.TestCase):
         self.assertTrue(fake.packages["com.samsung.android.app.spage"]["enabled"])
         self.assertEqual(debloat.drift(record, debloat.probe_device(adb)), [])   # a failed action is not drift
 
+    def test_apply_keeps_confirmed_change_undoable_when_role_verification_fails(self):
+        fake = FakeDevice()
+        adb = make(fake)
+        state = debloat.probe_device(adb)
+        plan = debloat.build_plan(state, debloat.load_entries(debloat.profile_files("samsung")), debloat.load_never())
+        real_probe = debloat.probe_device
+        def changed_probe(device):
+            if not fake.packages["com.glance.internet"]["enabled"]:
+                fake.home_response = (0, "com.changed.home/.Launcher\n")
+            return real_probe(device)
+        try:
+            debloat.probe_device = changed_probe
+            record = debloat.apply_plan(adb, plan, state, "plan.json", False, self.record_path)
+        finally:
+            debloat.probe_device = real_probe
+        action = next(a for a in record.actions if a.package == "com.glance.internet")
+        self.assertTrue(action.ok)
+        self.assertIn("state verification failed", action.output)
+        debloat.restore_record(adb, record)
+        self.assertTrue(fake.packages["com.glance.internet"]["enabled"])
+
     def test_check_detects_drift_after_update(self):
         fake = FakeDevice()
         adb, state, plan, record = self.run_apply(fake)
@@ -626,6 +651,19 @@ class ApplyRestoreTests(unittest.TestCase):
         fake.shell("pm enable --user 0 com.glance.internet")    # "firmware update"
         undone = debloat.drift(record, debloat.probe_device(adb))
         self.assertEqual([a.package for a in undone], ["com.glance.internet"])
+
+    def test_check_fix_rejects_success_text_when_the_package_stays_enabled(self):
+        fake = FakeDevice()
+        adb, state, plan, record = self.run_apply(fake)
+        fake.shell("pm enable --user 0 com.glance.internet")
+        fake.pretend_disable.add("com.glance.internet")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "record.json"
+            debloat.write_json(path, debloat.record_to_dict(record))
+            args = argparse.Namespace(record=str(path), fix=True, yes=True, serial=None, adb=None)
+            with mock.patch.object(debloat, "make_adb", return_value=adb):
+                self.assertEqual(debloat.cmd_check(args), 1)
+        self.assertTrue(fake.packages["com.glance.internet"]["enabled"])
 
 
 class ListFileTests(unittest.TestCase):

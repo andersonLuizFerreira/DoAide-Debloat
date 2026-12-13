@@ -609,7 +609,9 @@ def require_plan_selection(plan: "Plan", state: DeviceState) -> None:
     broad = policy["broad"]
     # Never fetch a changing community list while authorizing a mutation.  A
     # broad plan without a locally available list fails closed on comparison.
-    uad = uadlist.load(offline=True) if broad else None
+    # The cached community metadata is part of the conservative local policy,
+    # not an optional broad-selection add-on.  It is read offline only.
+    uad = uadlist.load(offline=True)
     rebuilt = build_plan(state, load_entries(profile_files(state.oem)), load_never(),
                          keep=policy["keep"], remove=policy["remove"], broad=broad,
                          uad=uad, profiles=expected_profiles)
@@ -657,6 +659,7 @@ def build_plan(state: DeviceState, entries: Sequence[Entry], never_patterns: Seq
     if broad and state.oem == "motorola":
         raise PlanError("--broad is not permitted by the conservative Motorola policy")
     protected = protected_packages(state, never_patterns)
+    profile_entries = {entry.package: entry for entry in entries}
     skipped: Dict[str, List[str]] = {"not_installed": [], "protected": [], "kept": [],
                                      "already_disabled": []}
     items: Dict[str, PlanItem] = {}
@@ -703,7 +706,12 @@ def build_plan(state: DeviceState, entries: Sequence[Entry], never_patterns: Seq
         if pkg in state.disabled:
             skipped["already_disabled"].append(pkg)
             continue
-        items[pkg] = PlanItem(pkg, "owner", "named by the owner", "owner")
+        # An owner can answer an existing question, but cannot turn an
+        # otherwise unclassified installed package into a disable candidate.
+        entry = profile_entries.get(pkg)
+        if entry is None:
+            raise PlanError(f"--remove {pkg} refused: package is not classified by the local profile")
+        items[pkg] = PlanItem(pkg, entry.category, entry.note, entry.source)
 
     if broad:
         if not uad:
@@ -847,16 +855,27 @@ def apply_plan(adb: Adb, plan: Plan, state: DeviceState, plan_file: str, allow_u
         if pkg in live_protected or pkg not in state.packages or pkg in state.disabled:
             raise PlanError(f"device state changed before {pkg}; refusing remaining changes")
         action = disable_package(adb, pkg, allow_uninstall)
-        if action.ok:
+        # Text is only a hint.  Always read the actual result, including when
+        # Android reported a refusal: a vendor may have changed the package
+        # despite a misleading response.  Keep a confirmed change undoable
+        # even if the subsequent essential-function verification fails.
+        try:
             after_item = probe_device(adb)
-            if pkg not in after_item.disabled or verify(state, after_item):
-                action = Action(pkg, "disable", False,
-                                action.output + "\nstate verification failed after disable")
+            changed = pkg in after_item.disabled
+            problems = verify(state, after_item)
+            if not changed or problems:
+                detail = "package state did not become disabled" if not changed else "; ".join(problems)
+                action = Action(pkg, "disable", changed,
+                                (action.output + "\nstate verification failed after disable: " + detail).strip())
+        except AdbError as exc:
+            action = Action(pkg, "disable", False,
+                            (action.output + "\nstate unreadable after disable; it may have changed: " + str(exc)).strip())
         record.actions.append(action)
         write_json(record_path, record_to_dict(record))   # survive an interrupted run
         if progress:
             progress(action)
-        if "state verification failed" in action.output:
+        if action.ok and "state verification failed" in action.output or \
+                "state unreadable after disable" in action.output:
             break
     return record
 
@@ -1225,6 +1244,13 @@ def cmd_apply(args: argparse.Namespace) -> int:
             print(f"  - {problem}")
         restore_record(adb, record, progress=print_action)
         return 1
+    verification_failures = [a for a in record.actions if
+                             (a.ok and "state verification failed" in a.output)
+                             or "state unreadable after disable" in a.output]
+    if verification_failures:
+        print("ACTION VERIFICATION FAILED, restoring confirmed changes:")
+        restore_record(adb, record, progress=print_action)
+        return 1
     print("Verified: home, keyboard, phone and messaging holders unchanged.")
     optional_unresolved = {key: reason for key, reason in after.unresolved.items()
                            if key not in essential_probe_errors(after)}
@@ -1280,6 +1306,7 @@ def cmd_check(args: argparse.Namespace) -> int:
     require_record_binding(record, state)
     allowed = {item.package for item in build_plan(
         state, load_entries(profile_files(state.oem)), load_never(),
+        uad=uadlist.load(offline=True),
         profiles=[path.name for path in profile_files(state.oem)]).items}
     if any(action.package not in allowed for action in undone):
         raise PlanError("record drift is not eligible under the current conservative policy")
@@ -1291,8 +1318,16 @@ def cmd_check(args: argparse.Namespace) -> int:
             continue
         require_valid_package(action.package, "record package")
         result = disable_package(adb, action.package)
+        # Do not trust a success-looking shell response.  Check both the item
+        # and the essential roles before considering the next drifted package.
+        after_item = probe_device(adb)
+        if action.package not in after_item.disabled or verify(state, after_item):
+            result = Action(action.package, "disable", False,
+                            (result.output + "\nstate verification failed after check --fix").strip())
         print_action(result)
         fixed += int(result.ok)
+        if not result.ok:
+            break
     print(f"Fixed {fixed}/{len(undone)}.")
     return 0 if fixed == len(undone) else 1
 
