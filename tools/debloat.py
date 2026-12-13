@@ -263,18 +263,21 @@ def parse_package_list(out: str) -> Set[str]:
     return pkgs
 
 
-def package_of(component: str) -> Optional[str]:
-    component = component.strip()
-    if not component or component.lower().startswith("null"):
-        return None
-    return component.split("/", 1)[0]
+def installed_package(value: str, packages: Set[str], *, component_required: bool = False) -> Optional[str]:
+    """Return an installed package only when the complete source value is valid.
 
-
-def installed_package(value: str, packages: Set[str]) -> Optional[str]:
-    """Return only an exact installed package from a package/component response."""
-    package = package_of(value)
-    if package and PACKAGE_RE.fullmatch(package) and package in packages:
-        return package
+    `settings` may report either a package or a flattened component. Home and IME
+    resolution, however, must report a component. Do not split a value before
+    validating it: an installed package prefix must not make a malformed component
+    look trustworthy.
+    """
+    value = value.strip()
+    component = COMPONENT_RE.fullmatch(value)
+    if component:
+        package = component.group("package")
+        return package if package in packages else None
+    if not component_required and PACKAGE_RE.fullmatch(value) and value in packages:
+        return value
     return None
 
 
@@ -325,7 +328,7 @@ def probe_device(adb: Adb) -> DeviceState:
         candidates = [line.strip() for line in out.splitlines()
                       if "/" in line and not line.lstrip().lower().startswith("priority")]
         if candidates:
-            home = installed_package(candidates[-1], packages)
+            home = installed_package(candidates[-1], packages, component_required=True)
         if not home:
             unresolved["home"] = "no valid installed home package in response"
 
@@ -335,7 +338,7 @@ def probe_device(adb: Adb) -> DeviceState:
     if error:
         unresolved["ime"] = error
     else:
-        ime = installed_package(out.strip(), packages)
+        ime = installed_package(out.strip(), packages, component_required=True)
         if not ime:
             unresolved["ime"] = "no valid installed input method in response"
 
@@ -351,6 +354,9 @@ def probe_device(adb: Adb) -> DeviceState:
             roles[role] = []
             continue
         tokens = [h for h in re.split(r"[;\s]+", out) if h]
+        if not tokens:
+            unresolved[f"role:{role}"] = "role response contained separators but no package tokens"
+            continue
         holders = [h for h in tokens if PACKAGE_RE.fullmatch(h) and h in packages]
         if len(holders) != len(tokens):
             unresolved[f"role:{role}"] = "role response contained a non-installed or invalid package"
@@ -403,6 +409,10 @@ class Entry:
 
 
 PACKAGE_RE = re.compile(r"[A-Za-z0-9_.]+")
+COMPONENT_RE = re.compile(
+    r"(?P<package>[A-Za-z0-9_.]+)/"
+    r"(?:\.[A-Za-z0-9_$]+(?:\.[A-Za-z0-9_$]+)*|[A-Za-z0-9_$]+(?:\.[A-Za-z0-9_$]+)+)"
+)
 PATTERN_RE = re.compile(r"[A-Za-z0-9_.*?]+")
 
 

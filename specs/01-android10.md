@@ -59,3 +59,18 @@ validada somente com ADB simulado.
 - O SHA originalmente revisado não possuía execução de workflow associada. Os
   resultados acima são locais; o novo push deverá acionar o CI de `pull_request`,
   cuja situação deve ser verificada separadamente antes da aprovação.
+
+### Ajustes da revisão técnica — rodada 2
+
+- Uma resposta de `cmd role` composta somente de separadores (por exemplo,
+  `; ;`) agora é inconclusiva, em vez de confirmar uma lista vazia. SMS e
+  discador tentam o fallback compatível; sem um titular válido, permanecem
+  não resolvidos e `apply` recusa antes de qualquer mutação.
+- Respostas de Home, IME e fallback são validadas integralmente. Componentes
+  truncados ou com sufixo malformado (como `pacote/` ou
+  `pacote/.Classe/extra`) não herdam validade apenas do prefixo instalado.
+- Em 13/12/2026, sem aparelho físico: `python -m unittest discover -s tests -v`
+  — 95 testes aprovados; `python tools/validate_lists.py` — aprovado (8 perfis,
+  217 entradas, 229 padrões); `python -m compileall -q tools tests` e
+  `git diff --check` — aprovados. CI remoto continua não confirmado nesta
+  execução; não foi declarado aprovado.
