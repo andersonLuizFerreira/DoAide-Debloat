@@ -23,3 +23,7 @@ Critérios da SPEC satisfeitos, testes executados e registrados, revisão de seg
 
 ## Coordenação por agendamento
 Em execuções recorrentes, ler `automation/STATE.json` e `automation/DEVELOPER.md` da origin/main antes de trabalhar. Apenas uma SPEC e um PR por vez; não alterar o arquivo de estado a partir da branch de implementação. Estado remoto desabilitado, bloqueado ou concluído encerra a execução. O revisor segue `automation/REVIEWER.md`. O revisor pode mesclar automaticamente apenas o HEAD aprovado da SPEC ativa conforme a política em main; nunca executar comandos em aparelho físico durante automações.
+
+
+## Prioridade da revisão e das correções
+Faça uma única revisão consolidada por SPEC. Só solicite correções para riscos graves e concretos de exposição de dados ou credenciais, perda de dados, quebra do sistema ou de função essencial, inclusive falha de recuperação. Ignore problemas de baixo risco, estilo, melhorias opcionais e hipóteses sem evidência. Não abra tarefas nem peça testes adicionais por esses motivos. Preserve as proteções, os testes obrigatórios e as condições de merge.

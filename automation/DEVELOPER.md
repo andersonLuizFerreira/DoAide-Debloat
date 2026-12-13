@@ -8,3 +8,7 @@
 
 ## Antiduplicação
 Identidade de tarefa: active_spec + pr + reviewed_head + revision. Após push, o HEAD muda e a tarefa antiga não é mais elegível. Em execução interrompida, preservar alterações; se estado local não estiver limpo ou houver dúvida sobre commit já publicado, reportar bloqueio em vez de repetir. A exclusão mútua e a checagem final são necessárias: agendamento, por si só, não garante ausência de concorrência.
+
+
+## Correções em lote
+Aplique a política de prioridade de AGENTS.md também aos pareceres anteriores. Resolva todos os riscos graves do pedido em uma entrega, com os testes pertinentes. O limite conta pedidos do revisor e não impede atender o pedido vigente, inclusive a rodada histórica 7 da SPEC 02. Não crie commits para itens de baixo risco, não repita a tarefa e não inicie outra rodada.

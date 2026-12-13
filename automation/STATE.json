@@ -2,7 +2,7 @@
   "schema_version": 1,
   "repository": "andersonLuizFerreira/DoAide-Debloat",
   "enabled": true,
-  "revision": 17,
+  "revision": 18,
   "active_spec": "02",
   "status": "changes_requested",
   "pr": 2,
@@ -10,12 +10,12 @@
   "reviewed_head": "7a63d77f8c6cd647c4d992f33beba1a60ebf4ea7",
   "review_ref": "https://github.com/andersonLuizFerreira/DoAide-Debloat/pull/2#issuecomment-7677950046",
   "review_round": 7,
-  "max_review_rounds": 50,
+  "max_review_rounds": 1,
   "merge_policy": "auto_after_technical_review",
   "physical_device_allowed": false,
   "completed_specs": [
     "01"
   ],
   "updated_at": "2026-12-13",
-  "note": "SPEC 02, PR #2, rodada 7. Tratar recuperação do lote parcial em apply, recusar perda ou mudança de perfil antes de cada alteração em apply e check --fix e completar testes negativos e de restauração parent. CI não comprovado. Sem homologação física."
+  "note": "SPEC 02, PR #2. Rodada 7 histórica é o último pedido. Corrigir em lote apenas riscos graves de recuperação parcial e mudança de perfil, com testes pertinentes. Depois validar pontualmente. Sem homologação física."
 }
