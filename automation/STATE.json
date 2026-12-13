@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "repository": "andersonLuizFerreira/DoAide-Debloat",
+  "enabled": true,
+  "revision": 1,
+  "active_spec": "01",
+  "status": "changes_requested",
+  "pr": 1,
+  "branch": "spec/01-android10",
+  "reviewed_head": "79fb716b2032a22240fd3b3541383779811002d9",
+  "review_ref": "https://github.com/andersonLuizFerreira/DoAide-Debloat/pull/1#pullrequestreview-6320514723",
+  "review_round": 1,
+  "max_review_rounds": 3,
+  "merge_policy": "manual_owner_approval",
+  "physical_device_allowed": false,
+  "completed_specs": [],
+  "updated_at": "2026-12-13",
+  "note": "Corrigir a revisão técnica já publicada no PR 1, mantendo a mesma branch. A próxima SPEC só será liberada após merge confirmado."
+}

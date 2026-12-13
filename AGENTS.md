@@ -20,3 +20,6 @@ Manter a base MIT do DoAide-Debloat e preparar uma ferramenta conservadora, reve
 
 ## Definição de pronto
 Critérios da SPEC satisfeitos, testes executados e registrados, revisão de segurança, nenhuma operação real no celular, nenhuma informação pessoal versionada, PR revisável. Resultado funcional no aparelho só pode ser declarado após homologação física autorizada.
+
+## Coordenação por agendamento
+Em execuções recorrentes, ler `automation/STATE.json` e `automation/DEVELOPER.md` da origin/main antes de trabalhar. Apenas uma SPEC e um PR por vez; não alterar o arquivo de estado a partir da branch de implementação. Estado remoto desabilitado, bloqueado ou concluído encerra a execução. O revisor segue `automation/REVIEWER.md`. O merge continua reservado ao proprietário; nunca executar comandos em aparelho físico durante automações.
