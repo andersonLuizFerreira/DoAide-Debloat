@@ -2,14 +2,14 @@
   "schema_version": 1,
   "repository": "andersonLuizFerreira/DoAide-Debloat",
   "enabled": true,
-  "revision": 10,
+  "revision": 11,
   "active_spec": "02",
-  "status": "authorized",
-  "pr": null,
+  "status": "changes_requested",
+  "pr": 2,
   "branch": "spec/02-seguranca-planos",
-  "reviewed_head": null,
-  "review_ref": null,
-  "review_round": 0,
+  "reviewed_head": "99e81660650957fe623c0fc73bec488e91c92266",
+  "review_ref": "https://github.com/andersonLuizFerreira/DoAide-Debloat/pull/2#issuecomment-7676890847",
+  "review_round": 1,
   "max_review_rounds": 50,
   "merge_policy": "auto_after_technical_review",
   "physical_device_allowed": false,
@@ -17,5 +17,5 @@
     "01"
   ],
   "updated_at": "2026-12-13",
-  "note": "PR #1 mesclado pelo proprietário em 80d5618, HEAD aprovado e644e33. SPEC 02 autorizada. Merge automático pelo revisor conforme REVIEWER.md. Sem homologação física."
+  "note": "SPEC 02, PR #2, rodada 1. Corrigir elegibilidade, revalidação antes de alterações, verificação de resultados, restore e check --fix. CI não comprovado. Sem homologação física."
 }
