@@ -90,3 +90,18 @@ validada somente com ADB simulado.
   217 entradas, 229 padrões); `python -m compileall -q tools tests` e
   `git diff --check` — aprovados. CI remoto permanece não confirmado e não foi
   declarado aprovado.
+
+### Ajustes da revisão técnica — rodada 4
+
+- Uma resposta de papel parcialmente válida preserva os titulares instalados já
+  reconhecidos como protegidos. O fallback de SMS/discador não pode substituí-los:
+  se divergir, ou mesmo se só confirmar o titular conhecido, a leitura continua
+  inconclusiva e bloqueia `apply` antes de qualquer mutação.
+- Testes fake ADB cobrem SMS e discador isoladamente, com um titular válido e um
+  token ausente do inventário, fallback divergente, proteção no plano e nova
+  leitura no `apply`; não há desativação nem mensagem `Verified` nesses casos.
+- Em 13/12/2026, sem aparelho físico: `python -m unittest discover -s tests -v`
+  — 99 testes aprovados; `python tools/validate_lists.py` — aprovado (8 perfis,
+  217 entradas e 229 padrões `never-disable`); `python -m compileall -q tools tests`
+  e `git diff --check` — aprovados. CI remoto permanece não confirmado e não foi
+  declarado aprovado.

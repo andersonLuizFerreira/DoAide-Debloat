@@ -370,6 +370,11 @@ def probe_device(adb: Adb) -> DeviceState:
             continue
         holders = [h for h in tokens if PACKAGE_RE.fullmatch(h) and h in packages]
         if len(holders) != len(tokens):
+            # Keep every holder we could prove.  A partial answer must still
+            # protect those packages while its unresolved marker prevents an
+            # apply from treating the list as complete.
+            if holders:
+                roles[role] = holders
             unresolved[f"role:{role}"] = "role response contained a non-installed or invalid package"
             continue
         roles[role] = holders
@@ -379,27 +384,36 @@ def probe_device(adb: Adb) -> DeviceState:
                           ("android.app.role.DIALER", "dialer_default_application")):
         # A successful role query is authoritative even when it confirms no holder.
         # Only fall back when the role query itself was unavailable or invalid.
-        if role in roles:
+        role_key = f"role:{role}"
+        if role in roles and role_key not in unresolved:
             unresolved.pop(f"role:{role}", None)
             continue
+        partial_holders = roles.get(role, [])
         rc, out = adb.shell_result(f"settings get secure {setting}")
         error = response_error(rc, out)
         if error:
-            unresolved[f"role:{role}"] = error
-            roles.pop(role, None)
+            unresolved[role_key] = error
             continue
         value = out.strip()
         if not value or value.lower() == "null":
-            roles.pop(role, None)
-            unresolved[f"role:{role}"] = "fallback did not identify a holder"
+            unresolved[role_key] = "fallback did not identify a holder"
             continue
         pkg = installed_package(value, packages)
         if pkg:
-            roles[role] = [pkg]
-            unresolved.pop(f"role:{role}", None)
+            if partial_holders:
+                # The fallback cannot prove that a malformed role response did
+                # not omit another holder.  In particular, never replace a
+                # known holder with a divergent legacy setting.
+                unresolved[role_key] = (
+                    "partial role response conflicts with fallback"
+                    if pkg not in partial_holders else
+                    "partial role response prevents confirming complete holders"
+                )
+            else:
+                roles[role] = [pkg]
+                unresolved.pop(role_key, None)
         else:
-            roles.pop(role, None)
-            unresolved[f"role:{role}"] = "fallback returned a non-installed or invalid package"
+            unresolved[role_key] = "fallback returned a non-installed or invalid package"
 
     return DeviceState(
         serial_hash=hashlib.sha256(serial.encode()).hexdigest()[:12],
