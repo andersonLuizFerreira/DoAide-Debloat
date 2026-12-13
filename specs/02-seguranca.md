@@ -1,5 +1,5 @@
 # SPEC 02 — Proteção e aplicação fail-closed
-Status: Em revisão (rodada 2) | Dependência: 01
+Status: Em revisão (rodada 3) | Dependência: 01
 
 ## Requisitos
 - Política conservadora centralizada aplicada em `plan`, `apply`, `check --fix` e demais caminhos de mutação do fork. Desabilitar fluxo de desinstalação de usuário e impedir `--broad` no fluxo Motorola. Modos parent/xray fora do escopo e sem uso automático; impedir modos de modificação alternativos de contornar política.
@@ -62,3 +62,23 @@ Testes para pacote protegido, plano/record de outro dispositivo, hash ausente, i
   `python tools/validate_lists.py`,
   `python -m py_compile tools/debloat.py tools/parent.py tools/xray.py` e
   `git diff --check`.
+
+## Evidências — rodada 4
+
+- O record separa alteração observada de divergência de verificação. Em
+  `apply`, tanto o falso sucesso (pacote continua habilitado) quanto a recusa
+  textual com alteração real interrompem o lote e retornam falha; alterações
+  observadas ou de estado desconhecido permanecem candidatas à recuperação. A
+  restauração relê o estado do pacote após cada tentativa de reativação.
+- No perfil Motorola, uma seleção só é construída se cada alvo tiver metadados
+  locais explícitos e estruturados de dependências e de dependentes. Cache
+  ausente, truncado ou sem esses campos recusa o plano; ausência não é tratada
+  como lista vazia. Não há download durante `apply` ou `check --fix`.
+- `parent apply` e `parent finish` recusam o perfil Motorola antes de criar
+  record/backup ou escrever permissões, fontes desconhecidas, acessibilidade,
+  notificações ou configurações de depuração.
+- Testes offline executados em Windows, somente com ADB simulado:
+  `python -m unittest discover -s tests -v` (115 testes),
+  `python tools/validate_lists.py`,
+  `python -m py_compile tools/debloat.py tools/parent.py tools/xray.py` e
+  `git diff --check`. Homologação física não foi realizada.

@@ -731,6 +731,8 @@ def build_plan(state: DeviceState, entries: Sequence[Entry], never_patterns: Seq
 
     for item in items.values():
         meta = uadlist.info(uad, item.package)
+        if state.oem == "motorola" and not uadlist.has_complete_safety_metadata(uad, item.package):
+            raise PlanError(f"{item.package} has no complete local dependency evidence; refusing selection")
         if not meta:
             continue
         item.uad_removal = meta["removal"]
@@ -812,6 +814,11 @@ class Action:
     method: str          # "disable" or "uninstall-user"
     ok: bool
     output: str
+    # `ok` records an observed mutation.  It is deliberately separate from
+    # `changed`/`diverged`: a vendor can change a package while printing a
+    # refusal, or print success while leaving it enabled.
+    changed: Optional[bool] = None
+    diverged: bool = False
 
 
 @dataclass
@@ -854,7 +861,7 @@ def apply_plan(adb: Adb, plan: Plan, state: DeviceState, plan_file: str, allow_u
         # an unsafe device-state change, not an item to silently skip.
         if pkg in live_protected or pkg not in state.packages or pkg in state.disabled:
             raise PlanError(f"device state changed before {pkg}; refusing remaining changes")
-        action = disable_package(adb, pkg, allow_uninstall)
+        reported = disable_package(adb, pkg, allow_uninstall)
         # Text is only a hint.  Always read the actual result, including when
         # Android reported a refusal: a vendor may have changed the package
         # despite a misleading response.  Keep a confirmed change undoable
@@ -863,19 +870,29 @@ def apply_plan(adb: Adb, plan: Plan, state: DeviceState, plan_file: str, allow_u
             after_item = probe_device(adb)
             changed = pkg in after_item.disabled
             problems = verify(state, after_item)
-            if not changed or problems:
-                detail = "package state did not become disabled" if not changed else "; ".join(problems)
-                action = Action(pkg, "disable", changed,
-                                (action.output + "\nstate verification failed after disable: " + detail).strip())
+            diverged = reported.ok != changed or bool(problems)
+            detail = ""
+            if reported.ok != changed:
+                detail = "command response disagrees with observed package state"
+            if problems:
+                detail = "; ".join(part for part in (detail, "; ".join(problems)) if part)
+            # `ok` records the observed mutation for compatibility and
+            # recovery; `diverged` controls the fail-closed CLI outcome.
+            action = Action(pkg, "disable", changed,
+                            (reported.output + ("\nstate verification failed after disable: " + detail
+                                                if detail else "")).strip(), changed, diverged)
         except AdbError as exc:
+            # The command has already been sent.  Preserve an explicit
+            # unknown state so recovery tries to enable it rather than claiming
+            # it was left intact.
             action = Action(pkg, "disable", False,
-                            (action.output + "\nstate unreadable after disable; it may have changed: " + str(exc)).strip())
+                            (reported.output + "\nstate unreadable after disable; it may have changed: " + str(exc)).strip(),
+                            None, True)
         record.actions.append(action)
         write_json(record_path, record_to_dict(record))   # survive an interrupted run
         if progress:
             progress(action)
-        if action.ok and "state verification failed" in action.output or \
-                "state unreadable after disable" in action.output:
+        if action.diverged:
             break
     return record
 
@@ -897,7 +914,11 @@ def record_from_dict(data: Dict[str, object]) -> Record:
         method, ok, output = raw.get("method"), raw.get("ok"), raw.get("output")
         if method not in ("disable", "uninstall-user") or not isinstance(ok, bool) or not isinstance(output, str):
             raise PlanError("record action is invalid")
-        actions.append(Action(package, method, ok, output))
+        changed = raw.get("changed", ok)
+        diverged = raw.get("diverged", False)
+        if changed is not None and not isinstance(changed, bool) or not isinstance(diverged, bool):
+            raise PlanError("record action has invalid verification state")
+        actions.append(Action(package, method, ok, output, changed, diverged))
     return Record(created=str(data.get("created", "")), device=dict(data.get("device", {})),  # type: ignore[arg-type]
                   plan_file=str(data.get("plan_file", "")),
                   allow_uninstall=bool(data.get("allow_uninstall", False)), actions=actions)
@@ -945,9 +966,18 @@ def restore_record(adb: Adb, record: Record,
                    progress: Optional[Callable[[Action], None]] = None) -> List[Action]:
     results: List[Action] = []
     for action in reversed(record.actions):
-        if not action.ok or action.method not in ("disable", "uninstall-user"):
+        if action.changed is False or action.method not in ("disable", "uninstall-user"):
             continue
         result = enable_package(adb, action.package, action.method)
+        # Textual enable success is also insufficient during recovery.
+        try:
+            restored = probe_device(adb)
+            if action.package in restored.disabled:
+                result = Action(action.package, result.method, False,
+                                (result.output + "\nstate verification failed after restore").strip(), False, True)
+        except AdbError as exc:
+            result = Action(action.package, result.method, False,
+                            (result.output + "\nstate unreadable after restore: " + str(exc)).strip(), None, True)
         results.append(result)
         if progress:
             progress(result)
@@ -1244,9 +1274,7 @@ def cmd_apply(args: argparse.Namespace) -> int:
             print(f"  - {problem}")
         restore_record(adb, record, progress=print_action)
         return 1
-    verification_failures = [a for a in record.actions if
-                             (a.ok and "state verification failed" in a.output)
-                             or "state unreadable after disable" in a.output]
+    verification_failures = [a for a in record.actions if a.diverged]
     if verification_failures:
         print("ACTION VERIFICATION FAILED, restoring confirmed changes:")
         restore_record(adb, record, progress=print_action)

@@ -466,6 +466,15 @@ class PlanTests(unittest.TestCase):
         with self.assertRaisesRegex(debloat.PlanError, "--broad"):
             debloat.build_plan(state, self.entries, self.never, broad="oem", uad={})
 
+    def test_motorola_refuses_missing_or_incomplete_dependency_metadata(self):
+        state = dataclasses.replace(self.state,
+                                  props={**self.state.props, "ro.product.manufacturer": "motorola"})
+        with self.assertRaisesRegex(debloat.PlanError, "dependency evidence"):
+            debloat.build_plan(state, self.entries, self.never, uad=None)
+        uad = {"com.glance.internet": {"dependencies": [], "neededBy": []}}
+        with self.assertRaisesRegex(debloat.PlanError, "dependency evidence"):
+            debloat.build_plan(state, self.entries, self.never, uad=uad)
+
     def test_broad_uses_community_recommended_only(self):
         uad = {
             "com.oem.unknownthing": {"list": "Oem", "removal": "Recommended", "description": "Some OEM thing\nmore"},
@@ -641,6 +650,39 @@ class ApplyRestoreTests(unittest.TestCase):
         action = next(a for a in record.actions if a.package == "com.glance.internet")
         self.assertTrue(action.ok)
         self.assertIn("state verification failed", action.output)
+        debloat.restore_record(adb, record)
+        self.assertTrue(fake.packages["com.glance.internet"]["enabled"])
+
+    def test_apply_stops_and_recovers_when_success_text_does_not_match_state(self):
+        fake = FakeDevice(pretend_disable=["com.glance.internet"])
+        adb = make(fake)
+        state = debloat.probe_device(adb)
+        plan = debloat.build_plan(state, debloat.load_entries(debloat.profile_files("samsung")),
+                                  debloat.load_never())
+        record = debloat.apply_plan(adb, plan, state, "plan.json", False, self.record_path)
+        first = record.actions[0]
+        self.assertTrue(first.diverged)
+        self.assertFalse(first.changed)
+        self.assertEqual([cmd for cmd in fake.log if cmd.startswith("pm disable-user")],
+                         ["pm disable-user --user 0 com.glance.internet"])
+
+    def test_restore_recovers_a_confirmed_change_even_when_the_command_reported_refusal(self):
+        fake = FakeDevice(refuse_disable=["com.glance.internet"])
+        adb = make(fake)
+        state = debloat.probe_device(adb)
+        plan = debloat.build_plan(state, debloat.load_entries(debloat.profile_files("samsung")),
+                                  debloat.load_never())
+        original = fake.shell
+        def misleading(command):
+            code, output = original(command)
+            if command.endswith("com.glance.internet") and command.startswith("pm disable-user"):
+                fake.packages["com.glance.internet"]["enabled"] = False
+            return code, output
+        fake.shell = misleading
+        record = debloat.apply_plan(adb, plan, state, "plan.json", False, self.record_path)
+        first = record.actions[0]
+        self.assertTrue(first.changed)
+        self.assertTrue(first.diverged)
         debloat.restore_record(adb, record)
         self.assertTrue(fake.packages["com.glance.internet"]["enabled"])
 

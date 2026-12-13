@@ -491,6 +491,14 @@ class ApplyTests(unittest.TestCase):
         parent.restore_record(make(fake), record)
         self.assertFalse(any(CHROME in c for c in fake.log if mutating(c)))
 
+    def test_motorola_parent_apply_refuses_before_any_write(self):
+        fake = mum_phone()
+        fake.props["ro.product.manufacturer"] = "motorola"
+        audit = self.audit(fake)
+        with self.assertRaisesRegex(debloat.PlanError, "Motorola"):
+            self.apply(fake, audit)
+        self.assertEqual([command for command in fake.log if mutating(command)], [])
+
 
 class CardTests(unittest.TestCase):
     def setUp(self):
@@ -609,6 +617,13 @@ class CliTests(unittest.TestCase):
         self.assertIn("adb_wifi_enabled 0", wifi[-1])
         self.assertIn("adb_wifi_enabled 0", mdns[-1])
         self.assertEqual(len(usb), 2)
+
+    def test_motorola_finish_refuses_before_debugging_settings_write(self):
+        fake = mum_phone()
+        fake.props["ro.product.manufacturer"] = "motorola"
+        rc, text = self.run_cli(fake, ["parent", "finish", "--yes"])
+        self.assertEqual(rc, 1, text)
+        self.assertEqual((fake.global_["adb_enabled"], fake.global_["adb_wifi_enabled"]), ("1", "0"))
 
 
 class ParsingTests(unittest.TestCase):

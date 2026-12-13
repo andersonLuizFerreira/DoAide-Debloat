@@ -82,6 +82,23 @@ def info(db: Optional[Dict[str, dict]], package: str) -> Optional[dict]:
     }
 
 
+def has_complete_safety_metadata(db: Optional[Dict[str, dict]], package: str) -> bool:
+    """Whether the cached entry explicitly supplies dependency evidence.
+
+    Missing fields are not equivalent to an empty dependency list in the
+    conservative Motorola flow: that distinction is important when a cache is
+    stale, truncated or hand edited.
+    """
+    if not db:
+        return False
+    entry = db.get(package)
+    if not isinstance(entry, dict) or "dependencies" not in entry or "neededBy" not in entry:
+        return False
+    return all(isinstance(entry.get(key), list) and
+               all(isinstance(value, str) for value in entry[key])
+               for key in ("dependencies", "neededBy"))
+
+
 def search(db: Optional[Dict[str, dict]], term: str, limit: int = 25) -> List[Tuple[str, dict]]:
     """Case-insensitive substring search over package names and descriptions."""
     if not db:

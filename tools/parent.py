@@ -922,6 +922,8 @@ def apply_audit(adb: core.Adb, audit: Audit, fix_ids: Sequence[str] = (), skip_i
     state = state or core.probe_device(adb)
     check_device(audit.device, state, "audit")
     chosen = select_fixes(audit, fix_ids, skip_ids)
+    if state.oem == "motorola" and chosen:
+        raise core.PlanError("parent-mode mutations are disabled by the conservative Motorola policy")
     protected = core.protected_packages(state, core.load_never())
     record_path = record_path or core.BACKUP_DIR / f"parent-record-{core.timestamp()}.json"
     record = ParentRecord(created=time.strftime("%Y-%m-%dT%H:%M:%S%z"), device=state.summary(),
@@ -1161,6 +1163,9 @@ def cmd_card(args: argparse.Namespace) -> int:
 
 def cmd_finish(args: argparse.Namespace) -> int:
     adb = core.make_adb(args)
+    state = core.probe_device(adb)
+    if state.oem == "motorola":
+        raise core.PlanError("parent-mode mutations are disabled by the conservative Motorola policy")
     serial = core.select_device(adb)
     print("This switches USB debugging and wireless debugging off on the phone; adb disconnects.")
     print("To use this tool on it again later: Settings > About phone > tap Build number 7 times, "
