@@ -287,8 +287,19 @@ def response_error(rc: int, out: str) -> Optional[str]:
     lower = text.lower()
     markers = ("error", "exception", "not found", "unknown command", "can't find service",
                "cannot find service", "permission denial")
-    if rc != 0 or any(marker in lower for marker in markers):
+    if rc != 0:
         return text or f"command failed with status {rc}"
+    # Package identifiers are data, not diagnostics.  In particular, a valid
+    # holder such as ``com.example.errorfree`` must survive an old, divergent
+    # settings fallback.  Recognize complete package/component responses before
+    # looking for diagnostic words embedded in their names; installation is
+    # still checked by the caller.
+    tokens = [token for token in re.split(r"[;\s]+", text) if token]
+    if (COMPONENT_RE.fullmatch(text)
+            or (tokens and all(PACKAGE_RE.fullmatch(token) for token in tokens))):
+        return None
+    if any(marker in lower for marker in markers):
+        return text
     return None
 
 

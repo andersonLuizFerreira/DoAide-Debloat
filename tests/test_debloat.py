@@ -297,6 +297,32 @@ class ProbeTests(unittest.TestCase):
         problems = debloat.verify(before, after)
         self.assertTrue(any("holders changed" in problem for problem in problems), problems)
 
+    def test_role_holders_with_diagnostic_words_are_not_replaced_by_fallback(self):
+        errorfree = "com.example.errorfree"
+        exceptional = "com.example.exceptional"
+        fake = FakeDevice(
+            packages=BASE_PACKAGES + [errorfree, exceptional],
+            role_responses={
+                "android.app.role.SMS": (0, f"{errorfree};{exceptional}\n"),
+            },
+            settings={"sms_default_application": (0, SMS + "\n")},
+        )
+        state = debloat.probe_device(make(fake))
+        self.assertEqual(state.roles["android.app.role.SMS"], [errorfree, exceptional])
+        self.assertNotIn("role:android.app.role.SMS", state.unresolved)
+        with self.assertRaises(debloat.PlanError):
+            debloat.build_plan(state, [], debloat.load_never(),
+                               remove=[errorfree, exceptional])
+
+    def test_nonzero_role_diagnostic_uses_valid_fallback(self):
+        fake = FakeDevice(
+            role_responses={"android.app.role.SMS": (255, "ExCePtIoN: role unavailable\n")},
+            settings={"sms_default_application": (0, SMS + "\n")},
+        )
+        state = debloat.probe_device(make(fake))
+        self.assertEqual(state.roles["android.app.role.SMS"], [SMS])
+        self.assertNotIn("role:android.app.role.SMS", state.unresolved)
+
     def test_incomplete_after_read_cannot_be_reported_as_verified(self):
         fake = FakeDevice()
         before = debloat.probe_device(make(fake))
@@ -491,6 +517,22 @@ class ApplyRestoreTests(unittest.TestCase):
         home_action = next(a for a in record.actions if a.package == HOME)
         self.assertEqual(home_action.method, "skip")
         self.assertTrue(fake.packages[HOME]["enabled"])
+
+    def test_apply_rechecks_holder_with_diagnostic_word_in_package_name(self):
+        errorfree = "com.example.errorfree"
+        fake = FakeDevice(
+            packages=BASE_PACKAGES + [errorfree],
+            role_responses={"android.app.role.SMS": (0, errorfree + "\n")},
+            settings={"sms_default_application": (0, SMS + "\n")},
+        )
+        adb = make(fake)
+        state = debloat.probe_device(adb)
+        plan = debloat.build_plan(state, [], debloat.load_never())
+        plan.items.append(debloat.PlanItem(errorfree, "junk", "edited in", "hand"))
+        record = debloat.apply_plan(adb, plan, state, "plan.json", False, self.record_path)
+        action = next(a for a in record.actions if a.package == errorfree)
+        self.assertEqual(action.method, "skip")
+        self.assertTrue(fake.packages[errorfree]["enabled"])
 
     def test_coloros_silent_refusal_is_a_failure_not_a_success(self):
         """OxygenOS 16 answers `pm disable-user` on its store with 'new state: default', exit 0."""

@@ -74,3 +74,19 @@ validada somente com ADB simulado.
   217 entradas, 229 padrões); `python -m compileall -q tools tests` e
   `git diff --check` — aprovados. CI remoto continua não confirmado nesta
   execução; não foi declarado aprovado.
+
+### Ajustes da revisão técnica — rodada 3
+
+- Identificadores de pacote/componentes sintaticamente completos são reconhecidos
+  antes da detecção textual de diagnósticos. Assim, titulares instalados como
+  `com.example.errorfree` ou `com.example.exceptional` não são trocados por um
+  fallback divergente apenas por conterem essas palavras; retornos com código não
+  zero continuam sendo erros e o fallback compatível permanece sujeito à validação.
+- Testes fake ADB cobrem titular único e múltiplo com esses nomes, fallback
+  divergente, diagnóstico real com caixa mista e a nova checagem no apply de um
+  plano editado. Nenhum titular é desativado nesses cenários.
+- Em 13/12/2026, sem aparelho físico: `python -m unittest discover -s tests -v`
+  — 98 testes aprovados; `python tools/validate_lists.py` — aprovado (8 perfis,
+  217 entradas, 229 padrões); `python -m compileall -q tools tests` e
+  `git diff --check` — aprovados. CI remoto permanece não confirmado e não foi
+  declarado aprovado.
