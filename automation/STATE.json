@@ -2,18 +2,18 @@
   "schema_version": 1,
   "repository": "andersonLuizFerreira/DoAide-Debloat",
   "enabled": true,
-  "revision": 4,
+  "revision": 5,
   "active_spec": "01",
   "status": "changes_requested",
   "pr": 1,
   "branch": "spec/01-android10",
-  "reviewed_head": "23ccac0158a9192df7e810c8d5df94cc4f830b70",
-  "review_ref": "https://github.com/andersonLuizFerreira/DoAide-Debloat/pull/1#pullrequestreview-6320689368",
-  "review_round": 3,
+  "reviewed_head": "327f91b66cf9826d74be328aebed7aabea834695",
+  "review_ref": "https://github.com/andersonLuizFerreira/DoAide-Debloat/pull/1#pullrequestreview-6320731516",
+  "review_round": 4,
   "max_review_rounds": 50,
   "merge_policy": "manual_owner_approval",
   "physical_device_allowed": false,
   "completed_specs": [],
   "updated_at": "2026-12-13",
-  "note": "Proprietário autorizou retomar a SPEC 01 no PR 1 e ampliar o limite para 50 rodadas por SPEC. Mantidos 3 pedidos de correção. Corrigir filtro que descarta titular SMS válido e permite desativação com falso Verified em ADB simulado. CI não confirmado. Merge manual pelo proprietário."
+  "note": "SPEC 01, rodada 4 de 50. Resposta parcial de titulares SMS com fallback divergente permite desativação e falso Verified em ADB simulado. Preservar titulares válidos e bloquear apply em conflito. CI não confirmado. Merge manual pelo proprietário."
 }
