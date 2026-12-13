@@ -1,11 +1,11 @@
 {
   "schema_version": 2,
   "repository": "andersonLuizFerreira/DoAide-Debloat",
-  "enabled": false,
-  "revision": 20,
+  "enabled": true,
+  "revision": 21,
   "active_spec": "02",
-  "stage": "PAUSED",
-  "authorized_agent": "OWNER",
+  "stage": "CORRECTION",
+  "authorized_agent": "CODEX",
   "pr": 2,
   "branch": "spec/02-seguranca-planos",
   "reviewed_head": "7a63d77f8c6cd647c4d992f33beba1a60ebf4ea7",
@@ -17,6 +17,6 @@
     "01"
   ],
   "approved_head": null,
-  "resume_stage": "CORRECTION",
-  "note": "Migração: único pedido legado ainda não entregue. Sem nova auditoria nem nova rodada; após entrega, VERIFICATION. Não ativar antes de configurar e validar os agentes."
+  "resume_stage": null,
+  "note": "OWNER autorizou piloto supervisionado até o próximo merge. Somente correção legada pendente; sem nova auditoria ou rodada. Preservar critérios de segurança, validação e condições de merge; se impedimento, bloquear. Gatilhos e proteção de transições ainda não homologados."
 }
