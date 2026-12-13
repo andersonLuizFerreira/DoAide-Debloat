@@ -298,6 +298,14 @@ def response_error(rc: int, out: str) -> Optional[str]:
     if (COMPONENT_RE.fullmatch(text)
             or (tokens and all(PACKAGE_RE.fullmatch(token) for token in tokens))):
         return None
+    # ``resolve-activity --brief`` prefixes its component with descriptive
+    # metadata on some releases. That metadata and a complete component are
+    # data, even when the installed package happens to contain "error" or
+    # "exception". Do not hide an actual diagnostic mixed in with the response.
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if lines and all(line.lower().startswith("priority=") or COMPONENT_RE.fullmatch(line)
+                     for line in lines):
+        return None
     if any(marker in lower for marker in markers):
         return text
     return None
@@ -369,8 +377,14 @@ def probe_device(adb: Adb) -> DeviceState:
                 roles[role] = holders
             unresolved[f"role:{role}"] = error
             continue
-        if not out or out.lower() == "unknown":
+        if not out:
             roles[role] = []
+            continue
+        if out.lower() == "unknown":
+            # Unlike a blank successful response, this placeholder says the
+            # source cannot tell us whether a holder exists. Let Android 10's
+            # legacy setting provide evidence; otherwise fail closed.
+            unresolved[f"role:{role}"] = "role response was unknown"
             continue
         if not tokens:
             unresolved[f"role:{role}"] = "role response contained separators but no package tokens"

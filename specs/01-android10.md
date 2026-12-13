@@ -23,8 +23,8 @@ Implementado em 13/12/2026 na branch `spec/01-android10`, a partir do fork em
 - A leitura ADB agora preserva o código de saída, filtra erros sem diferenciar
   maiúsculas/minúsculas e só aceita pacotes instalados com identificador válido.
 - Home, IME, SMS e discador inválidos ou ilegíveis bloqueiam alterações. Ausência
-  válida (`null`, resposta vazia ou placeholder `Unknown` bem-sucedido) permanece
-  distinta de falha de leitura.
+  válida (resposta vazia bem-sucedida do papel) permanece distinta de falha de
+  leitura; o placeholder `Unknown` exige confirmação pelo fallback compatível.
 - Titulares de papéis são comparados antes/depois, inclusive listas com mais de um
   titular; uma troca real não é aceita só porque o titular anterior segue habilitado.
 - Leituras opcionais não resolvidas são exibidas como não verificadas. A confirmação
@@ -120,3 +120,21 @@ validada somente com ADB simulado.
   217 entradas e 229 padrões `never-disable`); `python -m compileall -q tools tests`
   e `git diff --check` — aprovados. CI remoto permanece não confirmado e não foi
   declarado aprovado.
+
+### Ajustes da revisão técnica — rodada 6
+
+- `Unknown` (sem distinção de caixa) de `cmd role` deixa de ser interpretado como
+  ausência confirmada. SMS e discador consultam o fallback compatível; somente um
+  pacote instalado e válido resolve a leitura, e `null`/ausência mantém o estado
+  essencial incompleto, bloqueando `apply` antes de qualquer mutação.
+- Metadados `priority=...` de `resolve-activity --brief` são separados de um
+  componente completo. Assim launchers instalados cujo identificador contém
+  `error` ou `exception` continuam reconhecidos, mas uma linha de diagnóstico
+  real ainda torna Home ilegível.
+- Os testes fake ADB cobrem ambos os papéis com fallback válido e inconclusivo na
+  revalidação de `apply`, bem como Home com e sem diagnóstico. Resultados locais
+  desta rodada, em 13/12/2026 sem aparelho físico: `python -m unittest discover
+  -s tests -v` — 102 testes aprovados; `python tools/validate_lists.py` —
+  aprovado (8 perfis, 217 entradas e 229 padrões `never-disable`); `python -m
+  compileall -q tools tests` e `git diff --check` — aprovados. CI remoto continua
+  não confirmado e não foi declarado aprovado.
