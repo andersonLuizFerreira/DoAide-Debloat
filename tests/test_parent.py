@@ -8,6 +8,8 @@ import contextlib
 import io
 import json
 import re
+import argparse
+from unittest import mock
 import shlex
 import sys
 import tempfile
@@ -422,8 +424,8 @@ class ApplyTests(unittest.TestCase):
         listeners_before = fake.secure["enabled_notification_listeners"]
         record = self.apply(fake, self.audit(fake), fix=[
             f"disable:{ANYDESK}", f"revoke:{LOAN}:READ_SMS", f"accessibility:{A11Y}", f"listener:{LISTENER}"])
-        self.assertEqual([c.status for c in record.changes], ["done"] * 6, record.changes)
-        self.assertFalse(fake.packages[ANYDESK]["enabled"])
+        self.assertEqual([c.status for c in record.changes], ["skipped"] + ["done"] * 5, record.changes)
+        self.assertTrue(fake.packages[ANYDESK]["enabled"])
         self.assertNotIn(READ_SMS, fake.apps[LOAN]["granted"])
         self.assertIn(CONTACTS, fake.apps[LOAN]["granted"])                  # only what was named
         self.assertEqual(fake.secure["enabled_accessibility_services"], TALKBACK)
@@ -431,8 +433,10 @@ class ApplyTests(unittest.TestCase):
         for cmd in fake.log:                                                 # one change per call
             self.assertLessEqual(sum(cmd.count(verb) for verb in MUTATING), 1, cmd)
 
+        record = parent.record_from_dict(debloat.read_json(self.record_path))
+        self.assertEqual(record.changes[0].status, "skipped")
         results = parent.restore_record(make(fake), record)
-        self.assertEqual([r.status for r in results], ["done"] * 6, results)
+        self.assertEqual([r.status for r in results], ["done"] * 5, results)
         self.assertTrue(fake.packages[ANYDESK]["enabled"])
         self.assertIn(READ_SMS, fake.apps[LOAN]["granted"])
         self.assertEqual((fake.uid_modes.get(WHATSAPP), fake.modes.get(WHATSAPP)), ("allow", None))
@@ -441,6 +445,47 @@ class ApplyTests(unittest.TestCase):
                          set(a11y_before.split(":")))
         self.assertEqual(set(fake.secure["enabled_notification_listeners"].split(":")),
                          set(listeners_before.split(":")))
+
+    def test_restore_rejects_invalid_argument_and_foreign_record_before_writes(self):
+        fake = mum_phone()
+        self.apply(fake, self.audit(fake), fix=[f"revoke:{LOAN}:READ_SMS"])
+        for invalid in ("target", "serial"):
+            data = debloat.read_json(self.record_path)
+            if invalid == "target":
+                data["changes"][-1]["target"] = "invalid argument"
+            else:
+                data["device"]["serial_hash"] = "000000000000"
+            path = self.dir / "invalid.json"
+            debloat.write_json(path, data)
+            fake.log.clear()
+            with mock.patch.object(debloat, "make_adb", return_value=make(fake)):
+                with self.assertRaises(debloat.PlanError):
+                    parent.cmd_restore(argparse.Namespace(record=str(path)))
+            self.assertFalse(any(mutating(c) for c in fake.log))
+
+    def test_parent_record_round_trip_keeps_component_prior_state_for_restore(self):
+        fake = mum_phone()
+        before = fake.secure["enabled_accessibility_services"]
+        fake.secure["enabled_accessibility_services"] = TALKBACK
+        state = debloat.probe_device(make(fake))
+        change = parent.Change(f"accessibility:{A11Y}", "accessibility", A11Y, "", "done",
+                               {"value": before}, "removed")
+        record = parent.ParentRecord("now", state.summary(), "", [change])
+        restored_record = parent.record_from_dict(json.loads(json.dumps(parent.record_to_dict(record))))
+        results = parent.restore_record(make(fake), restored_record)
+        self.assertEqual([result.status for result in results], ["done"])
+        self.assertIn(A11Y, fake.secure["enabled_accessibility_services"])
+
+    def test_parent_record_accepts_mixed_listener_history_and_skipped_changes(self):
+        fake = mum_phone()
+        state = debloat.probe_device(make(fake))
+        record = parent.ParentRecord("now", state.summary(), "", [
+            parent.Change("listener:" + LISTENER, "listener", LISTENER, "", "done",
+                          {"value": "com.oplus.notificationmanager:" + LISTENER}, "removed"),
+            parent.Change("revoke:skipped", "revoke", LOAN, READ_SMS, "skipped", {}, "already absent"),
+        ])
+        loaded = parent.record_from_dict(json.loads(json.dumps(parent.record_to_dict(record))))
+        self.assertEqual(len(loaded.changes), 2)
 
     def test_legacy_unknown_sources_switch_off_and_back(self):
         fake = mum_phone(sdk="25")
@@ -491,6 +536,23 @@ class ApplyTests(unittest.TestCase):
         parent.restore_record(make(fake), record)
         self.assertFalse(any(CHROME in c for c in fake.log if mutating(c)))
 
+    def test_motorola_parent_apply_refuses_before_any_write(self):
+        fake = mum_phone()
+        fake.props["ro.product.manufacturer"] = "motorola"
+        audit = self.audit(fake)
+        with self.assertRaisesRegex(debloat.PlanError, "Motorola"):
+            self.apply(fake, audit)
+        self.assertEqual([command for command in fake.log if mutating(command)], [])
+
+    def test_inconclusive_oem_parent_apply_refuses_before_any_write(self):
+        fake = mum_phone()
+        fake.props["ro.product.manufacturer"] = ""
+        fake.props["ro.product.brand"] = ""
+        audit = self.audit(fake)
+        with self.assertRaisesRegex(debloat.PlanError, "inconclusive"):
+            self.apply(fake, audit)
+        self.assertEqual([command for command in fake.log if mutating(command)], [])
+
 
 class CardTests(unittest.TestCase):
     def setUp(self):
@@ -505,10 +567,10 @@ class CardTests(unittest.TestCase):
 
     def test_card_states_what_changed_as_counts(self):
         facts = parent.card_facts(self.record, self.audit)
-        self.assertEqual((facts["install"], facts["remote"], facts["permissions"], facts["access"]), (2, 1, 1, 1))
+        self.assertEqual((facts["install"], facts["remote"], facts["permissions"], facts["access"]), (2, 0, 1, 1))
         text = parentcard.svg(facts, who="Mum")
         for line in ("Mum's phone", "2 apps can no longer install APK files",
-                     "1 remote-control app switched off", "USB debugging switched off again"):
+                     "USB debugging switched off again"):
             self.assertIn(line, text)
 
     def test_card_never_shows_app_names_or_identifiers(self):
@@ -562,7 +624,7 @@ class CliTests(unittest.TestCase):
 
                 rc, text = self.run_cli(fake, fix + ["--yes"])
                 self.assertEqual(rc, 0, text)
-                self.assertFalse(fake.packages[ANYDESK]["enabled"])
+                self.assertTrue(fake.packages[ANYDESK]["enabled"])
                 self.assertEqual(fake.effective_mode(WHATSAPP), "deny")
                 self.assertIn("Verified", text)
                 (record_file,) = Path(tmp).glob("parent-record-*.json")
@@ -609,6 +671,13 @@ class CliTests(unittest.TestCase):
         self.assertIn("adb_wifi_enabled 0", wifi[-1])
         self.assertIn("adb_wifi_enabled 0", mdns[-1])
         self.assertEqual(len(usb), 2)
+
+    def test_motorola_finish_refuses_before_debugging_settings_write(self):
+        fake = mum_phone()
+        fake.props["ro.product.manufacturer"] = "motorola"
+        rc, text = self.run_cli(fake, ["parent", "finish", "--yes"])
+        self.assertEqual(rc, 1, text)
+        self.assertEqual((fake.global_["adb_enabled"], fake.global_["adb_wifi_enabled"]), ("1", "0"))
 
 
 class ParsingTests(unittest.TestCase):

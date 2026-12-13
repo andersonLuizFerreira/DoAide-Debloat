@@ -5,12 +5,14 @@ Run:  python3 -m unittest discover -s tests -v     (stdlib only; pytest also wor
 from __future__ import annotations
 
 import json
+import argparse
 import os
 import re
 import shlex
 import sys
 import tempfile
 import unittest
+import dataclasses
 from unittest import mock
 from pathlib import Path
 
@@ -67,13 +69,14 @@ class FakeDevice:
 
     def __init__(self, props=None, packages=None, disabled=(), refuse_disable=(), serial="FAKE123",
                  roles=True, refuse_style="samsung", role_responses=None, settings=None,
-                 home_response=None):
+                 home_response=None, pretend_disable=()):
         self.props = dict(props or SAMSUNG_PROPS)
         self.packages = {p: {"installed": True, "enabled": True} for p in (packages or BASE_PACKAGES)}
         for p in disabled:
             self.packages[p]["enabled"] = False
         self.refuse_disable = set(refuse_disable)
         self.refuse_style = refuse_style
+        self.pretend_disable = set(pretend_disable)
         self.serial = serial
         self.roles_supported = roles
         self.role_responses = role_responses or {}
@@ -145,6 +148,8 @@ class FakeDevice:
                 if self.refuse_style == "coloros":   # seen on OxygenOS 16: exit 0, state unchanged
                     return 0, f"Package {pkg} new state: default\n"
                 return 0, f"Error: java.lang.SecurityException: Cannot disable a protected package: {pkg}\n"
+            if pkg in self.pretend_disable:
+                return 0, f"Package {pkg} new state: disabled-user\n"
             self.packages[pkg]["enabled"] = False
             return 0, f"Package {pkg} new state: disabled-user\n"
         if parts[:2] == ["pm", "enable"]:
@@ -443,12 +448,65 @@ class PlanTests(unittest.TestCase):
         with self.assertRaises(debloat.PlanError):
             self.plan(remove=["com.samsung.android.kgclient"])
 
-    def test_remove_of_unlisted_installed_package_is_allowed(self):
-        plan = self.plan(remove=["com.example.thirdparty"])
-        self.assertIn("com.example.thirdparty", plan.packages())
+    def test_remove_of_unlisted_installed_package_is_refused(self):
+        with self.assertRaisesRegex(debloat.PlanError, "not classified"):
+            self.plan(remove=["com.example.thirdparty"])
         plan2 = self.plan(remove=["com.not.installed"])
         self.assertNotIn("com.not.installed", plan2.packages())
         self.assertTrue(any("not installed" in w for w in plan2.warnings))
+
+    def test_keep_wins_when_same_package_is_named_for_removal(self):
+        plan = self.plan(keep=["com.example.thirdparty"], remove=["com.example.thirdparty"])
+        self.assertNotIn("com.example.thirdparty", plan.packages())
+        self.assertIn("com.example.thirdparty", plan.skipped["kept"])
+
+    def test_motorola_rejects_broad_community_selection(self):
+        state = dataclasses.replace(self.state,
+                                  props={**self.state.props, "ro.product.manufacturer": "motorola"})
+        with self.assertRaisesRegex(debloat.PlanError, "--broad"):
+            debloat.build_plan(state, self.entries, self.never, broad="oem", uad={})
+
+    def test_motorola_refuses_missing_or_incomplete_dependency_metadata(self):
+        state = dataclasses.replace(self.state,
+                                  props={**self.state.props, "ro.product.manufacturer": "motorola"})
+        with self.assertRaisesRegex(debloat.PlanError, "dependency evidence"):
+            debloat.build_plan(state, self.entries, self.never, uad=None)
+        uad = {"com.glance.internet": {"dependencies": [], "neededBy": []}}
+        with self.assertRaisesRegex(debloat.PlanError, "dependency evidence"):
+            debloat.build_plan(state, self.entries, self.never, uad=uad)
+
+    def test_motorola_metadata_requires_classification_and_valid_dependency_names(self):
+        state = dataclasses.replace(self.state,
+                                  props={**self.state.props, "ro.product.manufacturer": "motorola"})
+        bad = {item.package: {"list": "Oem", "removal": "", "dependencies": [], "neededBy": []}
+               for item in self.plan().items}
+        with self.assertRaisesRegex(debloat.PlanError, "dependency evidence"):
+            debloat.build_plan(state, self.entries, self.never, uad=bad)
+        for value in bad.values():
+            value["removal"] = "Recommended"
+            value["neededBy"] = ["not a package"]
+        with self.assertRaisesRegex(debloat.PlanError, "dependency evidence"):
+            debloat.build_plan(state, self.entries, self.never, uad=bad)
+
+    def test_effective_dependency_subset_is_refused(self):
+        state = self.state
+        uad = {"com.glance.internet": {"list": "Oem", "removal": "Recommended",
+                                        "dependencies": [], "neededBy": ["com.samsung.android.app.tips"]}}
+        with self.assertRaisesRegex(debloat.PlanError, "needed by enabled package"):
+            debloat._require_effective_dependencies(state, {"com.glance.internet"}, uad)
+
+    def test_dependency_order_disables_dependent_before_its_dependency_and_rejects_cycles(self):
+        uad = {
+            "com.glance.internet": {"neededBy": ["com.samsung.android.app.tips"]},
+            "com.samsung.android.app.tips": {"neededBy": []},
+        }
+        order = debloat.dependency_safe_order(
+            self.state, ["com.glance.internet", "com.samsung.android.app.tips"], uad)
+        self.assertEqual(order, ["com.samsung.android.app.tips", "com.glance.internet"])
+        uad["com.samsung.android.app.tips"]["neededBy"] = ["com.glance.internet"]
+        with self.assertRaisesRegex(debloat.PlanError, "cycle"):
+            debloat.dependency_safe_order(
+                self.state, ["com.glance.internet", "com.samsung.android.app.tips"], uad)
 
     def test_broad_uses_community_recommended_only(self):
         uad = {
@@ -468,11 +526,11 @@ class PlanTests(unittest.TestCase):
         plan_no_uad = self.plan(broad="oem", uad=None)
         self.assertTrue(any("unavailable" in w for w in plan_no_uad.warnings))
 
-    def test_needed_by_warning_when_dependant_stays(self):
+    def test_needed_by_enabled_dependant_refuses_the_whole_plan(self):
         uad = {"com.samsung.android.app.tips": {"list": "Oem", "removal": "Recommended", "description": "Tips",
                                                  "neededBy": ["com.example.thirdparty"]}}
-        plan = self.plan(uad=uad)
-        self.assertTrue(any("needed by com.example.thirdparty" in w for w in plan.warnings))
+        with self.assertRaisesRegex(debloat.PlanError, "needed by enabled package"):
+            self.plan(uad=uad)
 
     def test_plan_round_trips_through_json(self):
         plan = self.plan(remove=["com.samsung.android.spay"])
@@ -516,17 +574,15 @@ class ApplyRestoreTests(unittest.TestCase):
         after = debloat.probe_device(adb)
         self.assertEqual(debloat.verify(state, after), [])
 
-    def test_uninstall_fallback_only_when_allowed_and_restore_reinstalls(self):
+    def test_uninstall_fallback_is_refused_by_conservative_policy(self):
         fake = FakeDevice(disabled=["com.facebook.system"], refuse_disable=["com.samsung.android.app.spage"])
-        adb, state, plan, record = self.run_apply(fake, allow_uninstall=True)
-        spage = next(a for a in record.actions if a.package == "com.samsung.android.app.spage")
-        self.assertTrue(spage.ok)
-        self.assertEqual(spage.method, "uninstall-user")
-        self.assertFalse(fake.packages["com.samsung.android.app.spage"]["installed"])
-
-        results = debloat.restore_record(adb, record)
-        self.assertTrue(all(r.ok for r in results), results)
-        self.assertEqual(fake.packages, self.before)   # exactly the pre-apply state
+        adb = make(fake)
+        state = debloat.probe_device(adb)
+        entries = debloat.load_entries(debloat.profile_files("samsung"))
+        plan = debloat.build_plan(state, entries, debloat.load_never())
+        with self.assertRaisesRegex(debloat.PlanError, "uninstall is disabled"):
+            debloat.apply_plan(adb, plan, state, "plan.json", True, self.record_path)
+        self.assertFalse(any("pm uninstall" in command for command in fake.log))
 
     def test_restore_from_backup_without_a_record(self):
         fake = FakeDevice(disabled=["com.facebook.system"])
@@ -554,6 +610,24 @@ class ApplyRestoreTests(unittest.TestCase):
         with self.assertRaises(debloat.PlanError):
             debloat.apply_plan(adb, plan, state, "plan.json", False, self.record_path)
 
+    def test_apply_refuses_missing_hash_firmware_or_invalid_package_before_mutation(self):
+        fake = FakeDevice()
+        adb = make(fake)
+        state = debloat.probe_device(adb)
+        plan = debloat.build_plan(state, debloat.load_entries(debloat.profile_files("samsung")),
+                                  debloat.load_never())
+        for mutate in (
+                lambda: plan.device.__setitem__("serial_hash", ""),
+                lambda: plan.device["firmware"].__setitem__("ro.build.display.id", "other"),
+                lambda: plan.items.__setitem__(0, debloat.PlanItem("com.good;id", "junk", "", "test")),
+        ):
+            plan = debloat.build_plan(state, debloat.load_entries(debloat.profile_files("samsung")),
+                                      debloat.load_never())
+            mutate()
+            with self.assertRaises(debloat.PlanError):
+                debloat.apply_plan(adb, plan, state, "plan.json", False, self.record_path)
+        self.assertFalse(any("pm disable-user" in command for command in fake.log))
+
     def test_apply_rechecks_protection_live(self):
         """A plan file edited by hand to include the launcher is still refused at apply time."""
         fake = FakeDevice()
@@ -561,10 +635,124 @@ class ApplyRestoreTests(unittest.TestCase):
         state = debloat.probe_device(adb)
         plan = debloat.build_plan(state, debloat.load_entries(debloat.profile_files("samsung")), debloat.load_never())
         plan.items.append(debloat.PlanItem(HOME, "junk", "edited in", "hand"))
-        record = debloat.apply_plan(adb, plan, state, "plan.json", False, self.record_path)
-        home_action = next(a for a in record.actions if a.package == HOME)
-        self.assertEqual(home_action.method, "skip")
+        with self.assertRaisesRegex(debloat.PlanError, "selection"):
+            debloat.apply_plan(adb, plan, state, "plan.json", False, self.record_path)
         self.assertTrue(fake.packages[HOME]["enabled"])
+
+    def run_live_batch(self, fake, check, interrupt, metadata=None):
+        adb = make(fake)
+        probe = debloat.probe_device
+        state = probe(adb)
+        entries = debloat.load_entries(debloat.profile_files(state.oem))
+        plan = debloat.build_plan(state, entries, debloat.load_never(), uad=metadata or {})
+        record = debloat.Record("now", state.summary(), "plan", False, [
+            debloat.Action(pkg, "disable", True, "", True) for pkg in plan.packages()])
+        root = self.record_path.parent
+        path = root / "input.json"
+        debloat.write_json(path, debloat.record_to_dict(record) if check else debloat.plan_to_dict(plan))
+        args = argparse.Namespace(record=str(path), plan=str(path), fix=True, yes=False,
+                                  dry_run=False, allow_uninstall=False)
+        calls = 0
+
+        def live(device):
+            nonlocal calls
+            calls += 1
+            current = probe(device)
+            interrupt(calls, current, plan.packages())
+            return current
+
+        with mock.patch.object(debloat, "make_adb", return_value=adb), \
+                mock.patch.object(debloat, "confirm", return_value=True), \
+                mock.patch.object(debloat, "BACKUP_DIR", root), \
+                mock.patch.object(debloat.uadlist, "load", return_value=metadata or {}), \
+                mock.patch.object(debloat, "probe_device", side_effect=live):
+            return (debloat.cmd_check if check else debloat.cmd_apply)(args)
+
+    def test_live_guard_before_first_write(self):
+        for check in (False, True):
+            for failure in ("home", "missing", "changed"):
+                fake = FakeDevice()
+                metadata = {}
+                if failure == "missing":
+                    fake.props["ro.product.manufacturer"] = "motorola"
+                    fake.props["ro.product.brand"] = "motorola"
+                    metadata = {pkg: {"list": "Oem", "removal": "Recommended",
+                                      "dependencies": [], "neededBy": []} for pkg in BASE_PACKAGES}
+
+                def interrupt(n, state, packages):
+                    if n == 3:
+                        if failure == "home":
+                            state.unresolved["home"] = "unreadable"
+                        else:
+                            state.props["ro.product.manufacturer"] = ""
+                            state.props["ro.product.brand"] = "" if failure == "missing" else "Motorola"
+
+                with self.subTest(check=check, failure=failure):
+                    with self.assertRaisesRegex(debloat.PlanError, "incomplete|OEM"):
+                        self.run_live_batch(fake, check, interrupt, metadata)
+                    self.assertFalse(any(c.startswith("pm disable-user") for c in fake.log))
+
+    def test_partial_and_final_failure_recovery(self):
+        for failure in ("second", "launcher", "final", "wrong_device"):
+            fake = FakeDevice()
+            targets = []
+
+            def interrupt(n, state, packages):
+                targets[:] = packages
+                if failure == "final":
+                    if n == 3 + 2 * len(packages):
+                        raise debloat.AdbError("final probe failed")
+                elif n == 5 and failure == "launcher":
+                    state.home = targets[1]
+                elif n == 5:
+                    state.unresolved["ime"] = "unreadable"
+                elif n > 5 and failure == "wrong_device":
+                    state.serial_hash = "000000000000"
+
+            with self.subTest(failure=failure), mock.patch("builtins.print") as output:
+                self.assertEqual(self.run_live_batch(fake, False, interrupt), 1)
+                writes = [c.split()[-1] for c in fake.log if c.startswith("pm disable-user")]
+                self.assertEqual(writes, targets if failure == "final" else targets[:1])
+                restored = [c.split()[-1] for c in fake.log if c.startswith("pm enable")]
+                self.assertEqual(restored, [] if failure == "wrong_device" else writes[::-1])
+                path = next(self.record_path.parent.glob("record-*.json"))
+                self.assertTrue(debloat.read_json(path)["actions"][0]["changed"])
+                if failure == "wrong_device":
+                    self.assertIn("Recovery pending", str(output.call_args_list))
+                path.unlink()
+
+    def test_refused_dependent_stops_dependency(self):
+        pkg = "com.glance.internet"
+        dependent = "com.samsung.android.app.tips"
+        metadata = {pkg: {"neededBy": [dependent]}, dependent: {"neededBy": []}}
+        for check in (False, True):
+            fake = FakeDevice(refuse_disable=[dependent])
+            with self.subTest(check=check):
+                self.assertEqual(self.run_live_batch(fake, check, lambda *args: None, metadata), 1)
+                writes = [c.split()[-1] for c in fake.log if c.startswith("pm disable-user")]
+                self.assertIn(dependent, writes)
+                self.assertNotIn(pkg, writes)
+
+    def test_apply_refuses_target_that_becomes_live_launcher_before_write(self):
+        fake = FakeDevice()
+        adb = make(fake)
+        state = debloat.probe_device(adb)
+        plan = debloat.build_plan(state, debloat.load_entries(debloat.profile_files("samsung")), debloat.load_never())
+        real_probe = debloat.probe_device
+        calls = 0
+        def live_launcher(device):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                fake.home_response = (0, "com.glance.internet/.LiveLauncher\n")
+            return real_probe(device)
+        try:
+            debloat.probe_device = live_launcher
+            with self.assertRaisesRegex(debloat.PlanError, "live conservative policy"):
+                debloat.apply_plan(adb, plan, state, "plan.json", False, self.record_path)
+        finally:
+            debloat.probe_device = real_probe
+        self.assertFalse(any(command.startswith("pm disable-user") for command in fake.log))
 
     def test_apply_rechecks_holder_with_diagnostic_word_in_package_name(self):
         errorfree = "com.example.errorfree"
@@ -577,9 +765,8 @@ class ApplyRestoreTests(unittest.TestCase):
         state = debloat.probe_device(adb)
         plan = debloat.build_plan(state, [], debloat.load_never())
         plan.items.append(debloat.PlanItem(errorfree, "junk", "edited in", "hand"))
-        record = debloat.apply_plan(adb, plan, state, "plan.json", False, self.record_path)
-        action = next(a for a in record.actions if a.package == errorfree)
-        self.assertEqual(action.method, "skip")
+        with self.assertRaisesRegex(debloat.PlanError, "selection"):
+            debloat.apply_plan(adb, plan, state, "plan.json", False, self.record_path)
         self.assertTrue(fake.packages[errorfree]["enabled"])
 
     def test_coloros_silent_refusal_is_a_failure_not_a_success(self):
@@ -593,6 +780,75 @@ class ApplyRestoreTests(unittest.TestCase):
         self.assertTrue(fake.packages["com.samsung.android.app.spage"]["enabled"])
         self.assertEqual(debloat.drift(record, debloat.probe_device(adb)), [])   # a failed action is not drift
 
+    def test_apply_keeps_confirmed_change_undoable_when_role_verification_fails(self):
+        fake = FakeDevice()
+        adb = make(fake)
+        state = debloat.probe_device(adb)
+        plan = debloat.build_plan(state, debloat.load_entries(debloat.profile_files("samsung")), debloat.load_never())
+        real_probe = debloat.probe_device
+        def changed_probe(device):
+            if not fake.packages["com.glance.internet"]["enabled"]:
+                fake.home_response = (0, "com.changed.home/.Launcher\n")
+            return real_probe(device)
+        try:
+            debloat.probe_device = changed_probe
+            record = debloat.apply_plan(adb, plan, state, "plan.json", False, self.record_path)
+        finally:
+            debloat.probe_device = real_probe
+        action = next(a for a in record.actions if a.package == "com.glance.internet")
+        self.assertTrue(action.ok)
+        self.assertIn("state verification failed", action.output)
+        debloat.restore_record(adb, record)
+        self.assertTrue(fake.packages["com.glance.internet"]["enabled"])
+
+    def test_apply_stops_and_recovers_when_success_text_does_not_match_state(self):
+        fake = FakeDevice(pretend_disable=["com.glance.internet"])
+        adb = make(fake)
+        state = debloat.probe_device(adb)
+        plan = debloat.build_plan(state, debloat.load_entries(debloat.profile_files("samsung")),
+                                  debloat.load_never())
+        record = debloat.apply_plan(adb, plan, state, "plan.json", False, self.record_path)
+        first = record.actions[0]
+        self.assertTrue(first.diverged)
+        self.assertFalse(first.changed)
+        self.assertEqual([cmd for cmd in fake.log if cmd.startswith("pm disable-user")],
+                         ["pm disable-user --user 0 com.glance.internet"])
+
+    def test_restore_recovers_a_confirmed_change_even_when_the_command_reported_refusal(self):
+        fake = FakeDevice(refuse_disable=["com.glance.internet"])
+        adb = make(fake)
+        state = debloat.probe_device(adb)
+        plan = debloat.build_plan(state, debloat.load_entries(debloat.profile_files("samsung")),
+                                  debloat.load_never())
+        original = fake.shell
+        def misleading(command):
+            code, output = original(command)
+            if command.endswith("com.glance.internet") and command.startswith("pm disable-user"):
+                fake.packages["com.glance.internet"]["enabled"] = False
+            return code, output
+        fake.shell = misleading
+        record = debloat.apply_plan(adb, plan, state, "plan.json", False, self.record_path)
+        first = record.actions[0]
+        self.assertTrue(first.changed)
+        self.assertTrue(first.diverged)
+        debloat.restore_record(adb, record)
+        self.assertTrue(fake.packages["com.glance.internet"]["enabled"])
+
+    def test_restore_rejects_success_text_when_package_is_absent_after_enable(self):
+        fake = FakeDevice(disabled=["com.glance.internet"])
+        original = fake.shell
+        def missing_after_enable(command):
+            result = original(command)
+            if command.startswith("pm enable"):
+                fake.packages["com.glance.internet"]["installed"] = False
+            return result
+        fake.shell = missing_after_enable
+        record = debloat.Record("now", debloat.probe_device(make(fake)).summary(), "plan", False,
+                                [debloat.Action("com.glance.internet", "disable", True, "", True)])
+        result = debloat.restore_record(make(fake), record)[0]
+        self.assertFalse(result.ok)
+        self.assertIn("package absent", result.output)
+
     def test_check_detects_drift_after_update(self):
         fake = FakeDevice()
         adb, state, plan, record = self.run_apply(fake)
@@ -600,6 +856,19 @@ class ApplyRestoreTests(unittest.TestCase):
         fake.shell("pm enable --user 0 com.glance.internet")    # "firmware update"
         undone = debloat.drift(record, debloat.probe_device(adb))
         self.assertEqual([a.package for a in undone], ["com.glance.internet"])
+
+    def test_check_fix_rejects_success_text_when_the_package_stays_enabled(self):
+        fake = FakeDevice()
+        adb, state, plan, record = self.run_apply(fake)
+        fake.shell("pm enable --user 0 com.glance.internet")
+        fake.pretend_disable.add("com.glance.internet")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "record.json"
+            debloat.write_json(path, debloat.record_to_dict(record))
+            args = argparse.Namespace(record=str(path), fix=True, yes=True, serial=None, adb=None)
+            with mock.patch.object(debloat, "make_adb", return_value=adb):
+                self.assertEqual(debloat.cmd_check(args), 1)
+        self.assertTrue(fake.packages["com.glance.internet"]["enabled"])
 
 
 class ListFileTests(unittest.TestCase):
@@ -723,7 +992,7 @@ class CliTests(unittest.TestCase):
                 self.assertFalse(fake.packages["com.glance.internet"]["enabled"])
                 self.assertFalse(fake.packages["com.samsung.android.spay"]["enabled"])
                 self.assertTrue(fake.packages["com.samsung.android.app.spage"]["enabled"])   # refused, reported
-                self.assertIn("--allow-uninstall", text)
+                self.assertNotIn("pm uninstall", text)
                 self.assertIn("Verified", text)
                 backups = sorted(Path(tmp).glob("backup-*.json"))
                 records = sorted(Path(tmp).glob("record-*.json"))
@@ -733,7 +1002,7 @@ class CliTests(unittest.TestCase):
                 fake.shell("pm enable --user 0 com.glance.internet")           # "firmware update"
                 rc, text = self.run_cli(fake, ["check", "--record", str(records[0])])
                 self.assertEqual(rc, 1, text)
-                rc, text = self.run_cli(fake, ["check", "--record", str(records[0]), "--fix"])
+                rc, text = self.run_cli(fake, ["check", "--record", str(records[0]), "--fix", "--yes"])
                 self.assertEqual(rc, 0, text)
                 self.assertFalse(fake.packages["com.glance.internet"]["enabled"])
 
