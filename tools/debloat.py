@@ -47,6 +47,9 @@ NEVER_FILE = DATA_DIR / "never-disable.txt"
 BACKUP_DIR = Path(os.environ.get("DOAIDE_DEBLOAT_HOME", str(REPO / "backups")))
 
 USER = "0"
+PLAN_SCHEMA = "doaide-debloat-plan"
+PLAN_VERSION = 2
+SERIAL_HASH_RE = re.compile(r"^[0-9a-f]{12}$")
 CATEGORIES = ("ads", "telemetry", "junk", "ask")
 ACTIVE_CATEGORIES = ("ads", "telemetry", "junk")
 HOME_INTENT = "-a android.intent.action.MAIN -c android.intent.category.HOME"
@@ -547,6 +550,37 @@ def protected_packages(state: DeviceState, never_patterns: Sequence[str]) -> Dic
     return protected
 
 
+def package_set_hash(packages: Iterable[str]) -> str:
+    """Stable inventory binding for a plan; it is integrity, not authentication."""
+    payload = "\n".join(sorted(packages)).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def require_valid_package(package: object, context: str = "package") -> str:
+    if not isinstance(package, str) or not PACKAGE_RE.fullmatch(package):
+        raise PlanError(f"invalid {context}; refusing to construct an adb command")
+    return package
+
+
+def require_plan_binding(plan: "Plan", state: DeviceState) -> None:
+    """Refuse stale, incomplete, or hand-shaped plans before a mutation."""
+    serial_hash = plan.device.get("serial_hash")
+    if not isinstance(serial_hash, str) or not SERIAL_HASH_RE.fullmatch(serial_hash):
+        raise PlanError("plan has no valid device hash; make a new plan")
+    if serial_hash != state.serial_hash:
+        raise PlanError("this plan was made for a different device; make a new plan")
+    for key in ("ro.build.display.id", "ro.build.version.sdk"):
+        expected = plan.device.get("firmware", {}).get(key) if isinstance(plan.device.get("firmware"), dict) else None
+        actual = state.props.get(key, "")
+        if not isinstance(expected, str) or not expected or expected != actual:
+            raise PlanError("plan firmware identity does not match the connected device")
+    eligible = plan.device.get("eligible_hash")
+    if not isinstance(eligible, str) or eligible != package_set_hash(state.packages):
+        raise PlanError("plan eligible package set does not match the connected device")
+    for item in plan.items:
+        require_valid_package(item.package, "plan package")
+
+
 # --------------------------------------------------------------------------- plan
 
 
@@ -579,8 +613,10 @@ class Plan:
 def build_plan(state: DeviceState, entries: Sequence[Entry], never_patterns: Sequence[str],
                keep: Iterable[str] = (), remove: Iterable[str] = (), broad: Optional[str] = None,
                uad: Optional[Dict[str, dict]] = None, profiles: Sequence[str] = ()) -> Plan:
-    keep_set = set(keep)
-    remove_set = set(remove)
+    keep_set = {require_valid_package(pkg, "--keep package") for pkg in keep}
+    remove_set = {require_valid_package(pkg, "--remove package") for pkg in remove}
+    if broad and state.oem == "motorola":
+        raise PlanError("--broad is not permitted by the conservative Motorola policy")
     protected = protected_packages(state, never_patterns)
     skipped: Dict[str, List[str]] = {"not_installed": [], "protected": [], "kept": [],
                                      "already_disabled": []}
@@ -622,6 +658,9 @@ def build_plan(state: DeviceState, entries: Sequence[Entry], never_patterns: Seq
             continue
         if pkg in protected:
             raise PlanError(f"--remove {pkg} refused: {protected[pkg]}")
+        if pkg in keep_set:
+            skipped["kept"].append(pkg)
+            continue
         if pkg in state.disabled:
             skipped["already_disabled"].append(pkg)
             continue
@@ -649,9 +688,8 @@ def build_plan(state: DeviceState, entries: Sequence[Entry], never_patterns: Seq
             continue
         item.uad_removal = meta["removal"]
         item.uad_description = uadlist.first_line(meta["description"])
-        if meta["removal"] == "Unsafe":
-            warnings.append(f"{item.package} is marked Unsafe by the community list; "
-                            f"disabling it may break the device. Keep it unless you are sure.")
+        if meta["removal"] in ("Unsafe", "Expert"):
+            raise PlanError(f"{item.package} is marked {meta['removal']} by the community list")
         for needer in meta["neededBy"]:
             if needer in state.packages and needer not in items and needer not in state.disabled:
                 warnings.append(f"{item.package} is needed by {needer}, which stays enabled")
@@ -662,7 +700,10 @@ def build_plan(state: DeviceState, entries: Sequence[Entry], never_patterns: Seq
 
     return Plan(
         created=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-        device=state.summary(),
+        device={**state.summary(),
+                "firmware": {key: state.props.get(key, "") for key in
+                             ("ro.build.display.id", "ro.build.version.sdk")},
+                "eligible_hash": package_set_hash(state.packages)},
         oem=state.oem,
         profiles=list(profiles),
         protected=protected,
@@ -675,15 +716,31 @@ def build_plan(state: DeviceState, entries: Sequence[Entry], never_patterns: Seq
 
 def plan_to_dict(plan: Plan) -> Dict[str, object]:
     data = asdict(plan)
-    data["version"] = 1
+    data["schema"] = PLAN_SCHEMA
+    data["version"] = PLAN_VERSION
     return data
 
 
 def plan_from_dict(data: Dict[str, object]) -> Plan:
-    items = [PlanItem(**i) for i in data.get("items", [])]  # type: ignore[arg-type]
+    if not isinstance(data, dict) or data.get("schema") != PLAN_SCHEMA or data.get("version") != PLAN_VERSION:
+        raise PlanError("unsupported or missing plan schema/version")
+    raw_items = data.get("items")
+    raw_device = data.get("device")
+    if not isinstance(raw_items, list) or not isinstance(raw_device, dict):
+        raise PlanError("plan has invalid items or device data")
+    items: List[PlanItem] = []
+    for raw in raw_items:
+        if not isinstance(raw, dict):
+            raise PlanError("plan item is not an object")
+        package = require_valid_package(raw.get("package"), "plan package")
+        category, note, source = raw.get("category"), raw.get("note"), raw.get("source")
+        if not all(isinstance(value, str) for value in (category, note, source)):
+            raise PlanError("plan item has invalid text fields")
+        items.append(PlanItem(package, category, note, source,
+                              str(raw.get("uad_removal", "")), str(raw.get("uad_description", ""))))
     return Plan(
         created=str(data.get("created", "")),
-        device=dict(data.get("device", {})),  # type: ignore[arg-type]
+        device=dict(raw_device),
         oem=str(data.get("oem", "")),
         profiles=list(data.get("profiles", [])),  # type: ignore[arg-type]
         protected=dict(data.get("protected", {})),  # type: ignore[arg-type]
@@ -714,18 +771,16 @@ class Record:
     actions: List[Action] = field(default_factory=list)
 
 
-def disable_package(adb: Adb, pkg: str, allow_uninstall: bool) -> Action:
+def disable_package(adb: Adb, pkg: str, allow_uninstall: bool = False) -> Action:
     # Success is judged on the text, never the exit code: ColorOS/OxygenOS answers a refusal with
     # "Package X new state: default" and exit 0; Samsung with a SecurityException and exit 0.
+    require_valid_package(pkg)
+    if allow_uninstall:
+        raise PlanError("user uninstall is disabled by the conservative policy")
     out = adb.shell(f"pm disable-user --user {USER} {pkg}", check=False)
     if "new state: disabled" in out:
         return Action(pkg, "disable", True, out.strip())
-    if not allow_uninstall:
-        return Action(pkg, "disable", False, out.strip())
-    out2 = adb.shell(f"pm uninstall -k --user {USER} {pkg}", check=False)
-    if out2.strip().startswith("Success"):
-        return Action(pkg, "uninstall-user", True, out2.strip())
-    return Action(pkg, "uninstall-user", False, (out.strip() + "\n" + out2.strip()).strip())
+    return Action(pkg, "disable", False, out.strip())
 
 
 def apply_plan(adb: Adb, plan: Plan, state: DeviceState, plan_file: str, allow_uninstall: bool,
@@ -733,8 +788,10 @@ def apply_plan(adb: Adb, plan: Plan, state: DeviceState, plan_file: str, allow_u
     live_protected = protected_packages(state, load_never())
     record = Record(created=time.strftime("%Y-%m-%dT%H:%M:%S%z"), device=state.summary(),
                     plan_file=plan_file, allow_uninstall=allow_uninstall)
-    if plan.device.get("serial_hash") not in ("", None, state.serial_hash):
-        raise PlanError("this plan was made for a different device; make a new plan")
+    if allow_uninstall:
+        raise PlanError("user uninstall is disabled by the conservative policy")
+    require_complete_protection(state)
+    require_plan_binding(plan, state)
     write_json(record_path, record_to_dict(record))
     for item in plan.items:
         pkg = item.package
@@ -767,6 +824,7 @@ def record_from_dict(data: Dict[str, object]) -> Record:
 
 
 def enable_package(adb: Adb, pkg: str, method: str) -> Action:
+    require_valid_package(pkg, "record package")
     if method == "uninstall-user":
         out = adb.shell(f"cmd package install-existing --user {USER} {pkg}", check=False)
         ok = "installed for user" in out or out.strip().startswith("Success")
@@ -1034,6 +1092,9 @@ def cmd_apply(args: argparse.Namespace) -> int:
     adb = make_adb(args)
     state = probe_device(adb)
     require_complete_protection(state)
+    require_plan_binding(plan, state)
+    if args.allow_uninstall:
+        raise PlanError("--allow-uninstall is disabled by the conservative policy")
     if args.dry_run:
         for item in plan.items:
             print(f"adb shell pm disable-user --user {USER} {item.package}")
@@ -1053,7 +1114,7 @@ def cmd_apply(args: argparse.Namespace) -> int:
     record_path = BACKUP_DIR / f"record-{model}-{timestamp()}.json"
     print(f"Backup written: {backup_path}")
     print(f"Applying; record: {record_path}")
-    record = apply_plan(adb, plan, state, args.plan, args.allow_uninstall, record_path,
+    record = apply_plan(adb, plan, state, args.plan, False, record_path,
                         progress=print_action)
     after = probe_device(adb)
     problems = verify(state, after)
@@ -1066,10 +1127,6 @@ def cmd_apply(args: argparse.Namespace) -> int:
         print("Failed (left as they were):")
         for action in failed:
             print(f"  {action.package}: {action.output.splitlines()[0] if action.output else ''}")
-        if not args.allow_uninstall and any(a.method == "disable" for a in failed):
-            print("  Some OEMs refuse `pm disable-user` for a few packages. Re-run with "
-                  "--allow-uninstall to fall back to `pm uninstall -k --user 0` (reversible with "
-                  "restore), if the owner agrees.")
     if problems:
         print("VERIFY FAILED, restoring:")
         for problem in problems:
@@ -1111,6 +1168,9 @@ def cmd_check(args: argparse.Namespace) -> int:
     adb = make_adb(args)
     record = record_from_dict(read_json(Path(args.record)))
     state = probe_device(adb)
+    require_complete_protection(state)
+    if record.device.get("serial_hash") != state.serial_hash:
+        raise PlanError("this record belongs to a different device")
     undone = drift(record, state)
     if not undone:
         print("No drift: everything in the record is still disabled.")
@@ -1127,7 +1187,8 @@ def cmd_check(args: argparse.Namespace) -> int:
         if action.package in live_protected:
             print(f"  skip {action.package}: {live_protected[action.package]}")
             continue
-        result = disable_package(adb, action.package, record.allow_uninstall)
+        require_valid_package(action.package, "record package")
+        result = disable_package(adb, action.package)
         print_action(result)
         fixed += int(result.ok)
     print(f"Fixed {fixed}/{len(undone)}.")

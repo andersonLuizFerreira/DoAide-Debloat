@@ -1,5 +1,5 @@
 # SPEC 02 — Proteção e aplicação fail-closed
-Status: Pendente | Dependência: 01
+Status: Em revisão (rodada 1) | Dependência: 01
 
 ## Requisitos
 - Política conservadora centralizada aplicada em `plan`, `apply`, `check --fix` e demais caminhos de mutação do fork. Desabilitar fluxo de desinstalação de usuário e impedir `--broad` no fluxo Motorola. Modos parent/xray fora do escopo e sem uso automático; impedir modos de modificação alternativos de contornar política.
@@ -9,3 +9,24 @@ Status: Pendente | Dependência: 01
 
 ## Aceitação
 Testes para pacote protegido, plano/record de outro dispositivo, hash ausente, injeção de caracteres, firmware divergente, conflito keep/remove, dependência, erro de leitura, `check --fix`, tentativa de desinstalação e dry-run. Nenhum comando de alteração quando condição de segurança falhar. Documentar limites e políticas.
+
+## Evidências — rodada 1
+
+- Plano serializado agora declara esquema/versão, hash não vazio do aparelho,
+  identidade de firmware e hash do conjunto elegível. `apply` revalida todos
+  eles imediatamente antes de qualquer escrita; isto é uma verificação de
+  integridade, não autenticação do plano.
+- O fluxo conservador recusa `--allow-uninstall`, valida nomes de pacote antes
+  de montar comandos ADB e também valida-os ao restaurar ou corrigir drift.
+  `check --fix` exige proteção essencial completa e o mesmo aparelho do record.
+- Para Motorola, `plan --broad` é recusado. `--keep` prevalece quando também
+  aparece em `--remove`; entradas UAD marcadas `Expert` ou `Unsafe` são
+  recusadas.
+- Testes offline executados em Windows, sem aparelho/ADB real:
+  `python -m unittest discover -s tests -v` (108 testes),
+  `python tools/validate_lists.py`,
+  `python -m py_compile tools/debloat.py tools/parent.py tools/xray.py` e
+  `git diff --check`, todos aprovados.
+- Limites desta rodada: a ampliação documentada de `never-disable`, a política
+  de dependências desconhecidas e a revisão dos caminhos mutáveis de parent/xray
+  continuam pendentes de revisão técnica; não houve homologação física.

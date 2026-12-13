@@ -11,6 +11,7 @@ import shlex
 import sys
 import tempfile
 import unittest
+import dataclasses
 from unittest import mock
 from pathlib import Path
 
@@ -450,6 +451,17 @@ class PlanTests(unittest.TestCase):
         self.assertNotIn("com.not.installed", plan2.packages())
         self.assertTrue(any("not installed" in w for w in plan2.warnings))
 
+    def test_keep_wins_when_same_package_is_named_for_removal(self):
+        plan = self.plan(keep=["com.example.thirdparty"], remove=["com.example.thirdparty"])
+        self.assertNotIn("com.example.thirdparty", plan.packages())
+        self.assertIn("com.example.thirdparty", plan.skipped["kept"])
+
+    def test_motorola_rejects_broad_community_selection(self):
+        state = dataclasses.replace(self.state,
+                                  props={**self.state.props, "ro.product.manufacturer": "motorola"})
+        with self.assertRaisesRegex(debloat.PlanError, "--broad"):
+            debloat.build_plan(state, self.entries, self.never, broad="oem", uad={})
+
     def test_broad_uses_community_recommended_only(self):
         uad = {
             "com.oem.unknownthing": {"list": "Oem", "removal": "Recommended", "description": "Some OEM thing\nmore"},
@@ -516,17 +528,15 @@ class ApplyRestoreTests(unittest.TestCase):
         after = debloat.probe_device(adb)
         self.assertEqual(debloat.verify(state, after), [])
 
-    def test_uninstall_fallback_only_when_allowed_and_restore_reinstalls(self):
+    def test_uninstall_fallback_is_refused_by_conservative_policy(self):
         fake = FakeDevice(disabled=["com.facebook.system"], refuse_disable=["com.samsung.android.app.spage"])
-        adb, state, plan, record = self.run_apply(fake, allow_uninstall=True)
-        spage = next(a for a in record.actions if a.package == "com.samsung.android.app.spage")
-        self.assertTrue(spage.ok)
-        self.assertEqual(spage.method, "uninstall-user")
-        self.assertFalse(fake.packages["com.samsung.android.app.spage"]["installed"])
-
-        results = debloat.restore_record(adb, record)
-        self.assertTrue(all(r.ok for r in results), results)
-        self.assertEqual(fake.packages, self.before)   # exactly the pre-apply state
+        adb = make(fake)
+        state = debloat.probe_device(adb)
+        entries = debloat.load_entries(debloat.profile_files("samsung"))
+        plan = debloat.build_plan(state, entries, debloat.load_never())
+        with self.assertRaisesRegex(debloat.PlanError, "uninstall is disabled"):
+            debloat.apply_plan(adb, plan, state, "plan.json", True, self.record_path)
+        self.assertFalse(any("pm uninstall" in command for command in fake.log))
 
     def test_restore_from_backup_without_a_record(self):
         fake = FakeDevice(disabled=["com.facebook.system"])
@@ -553,6 +563,24 @@ class ApplyRestoreTests(unittest.TestCase):
         plan.device["serial_hash"] = "000000000000"
         with self.assertRaises(debloat.PlanError):
             debloat.apply_plan(adb, plan, state, "plan.json", False, self.record_path)
+
+    def test_apply_refuses_missing_hash_firmware_or_invalid_package_before_mutation(self):
+        fake = FakeDevice()
+        adb = make(fake)
+        state = debloat.probe_device(adb)
+        plan = debloat.build_plan(state, debloat.load_entries(debloat.profile_files("samsung")),
+                                  debloat.load_never())
+        for mutate in (
+                lambda: plan.device.__setitem__("serial_hash", ""),
+                lambda: plan.device["firmware"].__setitem__("ro.build.display.id", "other"),
+                lambda: plan.items.__setitem__(0, debloat.PlanItem("com.good;id", "junk", "", "test")),
+        ):
+            plan = debloat.build_plan(state, debloat.load_entries(debloat.profile_files("samsung")),
+                                      debloat.load_never())
+            mutate()
+            with self.assertRaises(debloat.PlanError):
+                debloat.apply_plan(adb, plan, state, "plan.json", False, self.record_path)
+        self.assertFalse(any("pm disable-user" in command for command in fake.log))
 
     def test_apply_rechecks_protection_live(self):
         """A plan file edited by hand to include the launcher is still refused at apply time."""
@@ -723,7 +751,7 @@ class CliTests(unittest.TestCase):
                 self.assertFalse(fake.packages["com.glance.internet"]["enabled"])
                 self.assertFalse(fake.packages["com.samsung.android.spay"]["enabled"])
                 self.assertTrue(fake.packages["com.samsung.android.app.spage"]["enabled"])   # refused, reported
-                self.assertIn("--allow-uninstall", text)
+                self.assertNotIn("pm uninstall", text)
                 self.assertIn("Verified", text)
                 backups = sorted(Path(tmp).glob("backup-*.json"))
                 records = sorted(Path(tmp).glob("record-*.json"))
