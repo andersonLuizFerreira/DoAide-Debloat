@@ -11,6 +11,7 @@ import shlex
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -27,6 +28,16 @@ SAMSUNG_PROPS = {
     "ro.build.version.release": "14",
     "ro.build.version.sdk": "34",
     "ro.build.display.id": "UP1A.231005.007.A546EXXS9CXK1",
+}
+
+ANDROID10_PROPS = {
+    **SAMSUNG_PROPS,
+    "ro.product.model": "SM-J400M",
+    "ro.product.device": "j4lte",
+    "ro.product.name": "j4lteub",
+    "ro.build.version.release": "10",
+    "ro.build.version.sdk": "29",
+    "ro.build.display.id": "QP1A.190711.020.J400MUBUCCUI1",
 }
 
 HOME = "com.sec.android.app.launcher"
@@ -55,7 +66,8 @@ class FakeDevice:
     """Just enough of `adb` to drive the tool. Mutations are recorded in `log`."""
 
     def __init__(self, props=None, packages=None, disabled=(), refuse_disable=(), serial="FAKE123",
-                 roles=True, refuse_style="samsung"):
+                 roles=True, refuse_style="samsung", role_responses=None, settings=None,
+                 home_response=None):
         self.props = dict(props or SAMSUNG_PROPS)
         self.packages = {p: {"installed": True, "enabled": True} for p in (packages or BASE_PACKAGES)}
         for p in disabled:
@@ -64,6 +76,9 @@ class FakeDevice:
         self.refuse_style = refuse_style
         self.serial = serial
         self.roles_supported = roles
+        self.role_responses = role_responses or {}
+        self.settings = settings or {}
+        self.home_response = home_response
         self.log = []
 
     # -- state helpers
@@ -99,16 +114,24 @@ class FakeDevice:
                 pkgs = self.installed()
             return 0, "".join(f"package:{p}\r\n" for p in pkgs)   # CRLF on purpose
         if parts[:3] == ["cmd", "package", "resolve-activity"]:
+            if self.home_response is not None:
+                return self.home_response
             return 0, ("priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true\n"
                        f"{HOME}/.activities.LauncherActivity\n")
         if parts[:3] == ["settings", "get", "secure"]:
             key = parts[3]
             values = {"default_input_method": f"{IME}/.service.HoneyBoardService",
                       "sms_default_application": SMS}
+            if key in self.settings:
+                return self.settings[key]
             return 0, values.get(key, "null") + "\n"
         if parts[:2] == ["settings", "list"]:
             return 0, "some_setting=1\n"
         if parts[:3] == ["cmd", "role", "get-role-holders"]:
+            if parts[3] in self.role_responses:
+                return self.role_responses[parts[3]]
+            if self.roles_supported == "unknown_command":
+                return 255, "Unknown command: get-role-holders\n"
             if not self.roles_supported:
                 return 1, "Error: unknown command 'role'\n"
             holders = {"android.app.role.HOME": HOME, "android.app.role.DIALER": DIALER,
@@ -170,8 +193,192 @@ class ProbeTests(unittest.TestCase):
         fake = FakeDevice(roles=False)
         state = debloat.probe_device(make(fake))
         self.assertEqual(state.roles.get("android.app.role.SMS"), [SMS])
-        self.assertNotIn("android.app.role.DIALER", state.roles)   # no setting on the fake
+        self.assertNotIn("android.app.role.DIALER", state.roles)
+        self.assertIn("role:android.app.role.DIALER", state.unresolved)
         self.assertEqual(state.home, HOME)
+
+    def test_android10_unknown_subcommand_uses_valid_fallback_without_false_rollback(self):
+        fake = FakeDevice(props=ANDROID10_PROPS, roles="unknown_command",
+                          settings={"dialer_default_application": (0, DIALER + "\n")})
+        before = debloat.probe_device(make(fake))
+        after = debloat.probe_device(make(fake))
+        self.assertEqual(before.roles["android.app.role.SMS"], [SMS])
+        self.assertEqual(before.roles["android.app.role.DIALER"], [DIALER])
+        self.assertNotIn("Unknown", json.dumps(before.roles))
+        self.assertEqual(debloat.essential_probe_errors(before), {})
+        self.assertEqual(debloat.verify(before, after), [])
+
+    def test_unknown_role_uses_fallback_but_empty_role_remains_authoritative(self):
+        fake = FakeDevice(role_responses={
+            "android.app.role.SMS": (0, "Unknown\n"),
+            "android.app.role.DIALER": (0, "\n"),
+        }, settings={
+            "sms_default_application": (1, "error: unavailable\n"),
+            "dialer_default_application": (0, "nullXYZ\n"),
+        })
+        state = debloat.probe_device(make(fake))
+        self.assertNotIn("android.app.role.SMS", state.roles)
+        self.assertEqual(state.roles["android.app.role.DIALER"], [])
+        self.assertIn("role:android.app.role.SMS", state.unresolved)
+        self.assertNotIn("role:android.app.role.DIALER", state.unresolved)
+
+    def test_role_errors_are_case_insensitive_and_empty_success_is_not_an_error(self):
+        fake = FakeDevice(
+            role_responses={
+                "android.app.role.HOME": (0, "uNkNoWn\n"),
+                "android.app.role.BROWSER": (1, "EXCEPTION: UNKNOWN COMMAND\n"),
+                "android.app.role.EMERGENCY": (0, "\n"),
+            })
+        state = debloat.probe_device(make(fake))
+        self.assertNotIn("android.app.role.HOME", state.roles)
+        self.assertIn("role:android.app.role.HOME", state.unresolved)
+        self.assertEqual(state.roles["android.app.role.EMERGENCY"], [])
+        self.assertIn("role:android.app.role.BROWSER", state.unresolved)
+
+    def test_only_exact_installed_packages_are_accepted_from_roles_and_fallbacks(self):
+        fake = FakeDevice(
+            role_responses={
+                "android.app.role.HOME": (0, f"{HOME}\nnot/a/package\n"),
+                "android.app.role.SMS": (0, "com.not.installed\n"),
+                "android.app.role.DIALER": (255, "Unknown command: get-role-holders\n"),
+            },
+            settings={
+                "sms_default_application": (0, "not a package\n"),
+                "dialer_default_application": (0, "com.not.installed/.Dialer\n"),
+            })
+        state = debloat.probe_device(make(fake))
+        self.assertEqual(state.roles["android.app.role.HOME"], [HOME])
+        self.assertNotIn("android.app.role.SMS", state.roles)
+        self.assertNotIn("android.app.role.DIALER", state.roles)
+        errors = debloat.essential_probe_errors(state)
+        self.assertIn("role:android.app.role.SMS", errors)
+        self.assertIn("role:android.app.role.DIALER", errors)
+        with self.assertRaises(debloat.PlanError):
+            debloat.require_complete_protection(state)
+
+    def test_home_and_ime_must_resolve_to_installed_packages(self):
+        fake = FakeDevice(
+            home_response=(0, "com.not.installed/.Home\n"),
+            settings={"default_input_method": (0, "Unknown\n")})
+        state = debloat.probe_device(make(fake))
+        self.assertIsNone(state.home)
+        self.assertIsNone(state.ime)
+        self.assertEqual(set(debloat.essential_probe_errors(state)), {"home", "ime"})
+
+    def test_home_metadata_does_not_mistake_component_package_words_for_diagnostics(self):
+        for package in ("com.example.errorfree", "com.example.exceptional"):
+            with self.subTest(package=package):
+                fake = FakeDevice(
+                    packages=BASE_PACKAGES + [package],
+                    home_response=(0, "priority=0 preferredOrder=0\n"
+                                      + package + "/.LauncherActivity\n"),
+                )
+                state = debloat.probe_device(make(fake))
+                self.assertEqual(state.home, package)
+                self.assertNotIn("home", state.unresolved)
+
+    def test_home_accepts_priority_package_prefix_with_or_without_metadata(self):
+        package = "priority.example.launcher"
+        for metadata in ("", "priority=0 preferredOrder=0\n"):
+            with self.subTest(metadata=bool(metadata)):
+                fake = FakeDevice(
+                    packages=BASE_PACKAGES + [package],
+                    home_response=(0, metadata + package + "/.LauncherActivity\n"),
+                )
+                state = debloat.probe_device(make(fake))
+                self.assertEqual(state.home, package)
+                self.assertNotIn("home", state.unresolved)
+
+    def test_home_conflicting_installed_components_are_inconclusive(self):
+        second_home = "com.glance.internet"
+        for components in ((HOME, second_home), (second_home, HOME)):
+            with self.subTest(components=components):
+                fake = FakeDevice(home_response=(
+                    0, "\n".join(f"{package}/.Launcher" for package in components) + "\n"))
+                state = debloat.probe_device(make(fake))
+                self.assertIsNone(state.home)
+                self.assertIn("home", state.unresolved)
+                with self.assertRaises(debloat.PlanError):
+                    debloat.require_complete_protection(state)
+
+    def test_home_rejects_diagnostic_even_when_a_component_is_present(self):
+        fake = FakeDevice(
+            packages=BASE_PACKAGES + ["com.example.errorfree"],
+            home_response=(0, "priority=0 preferredOrder=0\n"
+                            "com.example.errorfree/.LauncherActivity\n"
+                            "Error: service unavailable\n"),
+        )
+        state = debloat.probe_device(make(fake))
+        self.assertIsNone(state.home)
+        self.assertIn("home", state.unresolved)
+
+    def test_home_ime_and_fallback_reject_malformed_installed_components(self):
+        for source, malformed in (
+                ("home", f"{HOME}/"),
+                ("home", f"{HOME}/.activities/extra"),
+                ("ime", f"{IME}/"),
+                ("ime", f"{IME}/.service/extra"),
+                ("dialer fallback", f"{DIALER}/"),
+                ("dialer fallback", f"{DIALER}/.Dialer/extra")):
+            with self.subTest(source=source, malformed=malformed):
+                kwargs = {}
+                if source == "home":
+                    kwargs["home_response"] = (0, malformed + "\n")
+                elif source == "ime":
+                    kwargs["settings"] = {"default_input_method": (0, malformed + "\n")}
+                else:
+                    kwargs["roles"] = "unknown_command"
+                    kwargs["settings"] = {"dialer_default_application": (0, malformed + "\n")}
+                state = debloat.probe_device(make(FakeDevice(**kwargs)))
+                expected = "home" if source == "home" else "ime" if source == "ime" else "role:android.app.role.DIALER"
+                self.assertIn(expected, state.unresolved)
+
+    def test_multiple_holders_are_preserved_and_real_holder_change_fails_verification(self):
+        second = "com.example.thirdparty"
+        fake = FakeDevice(role_responses={
+            "android.app.role.SMS": (0, f"{SMS};{second}\n"),
+        })
+        before = debloat.probe_device(make(fake))
+        self.assertEqual(before.roles["android.app.role.SMS"], [SMS, second])
+        fake.role_responses["android.app.role.SMS"] = (0, f"{second}\n")
+        after = debloat.probe_device(make(fake))
+        problems = debloat.verify(before, after)
+        self.assertTrue(any("holders changed" in problem for problem in problems), problems)
+
+    def test_role_holders_with_diagnostic_words_are_not_replaced_by_fallback(self):
+        errorfree = "com.example.errorfree"
+        exceptional = "com.example.exceptional"
+        fake = FakeDevice(
+            packages=BASE_PACKAGES + [errorfree, exceptional],
+            role_responses={
+                "android.app.role.SMS": (0, f"{errorfree};{exceptional}\n"),
+            },
+            settings={"sms_default_application": (0, SMS + "\n")},
+        )
+        state = debloat.probe_device(make(fake))
+        self.assertEqual(state.roles["android.app.role.SMS"], [errorfree, exceptional])
+        self.assertNotIn("role:android.app.role.SMS", state.unresolved)
+        with self.assertRaises(debloat.PlanError):
+            debloat.build_plan(state, [], debloat.load_never(),
+                               remove=[errorfree, exceptional])
+
+    def test_nonzero_role_diagnostic_uses_valid_fallback(self):
+        fake = FakeDevice(
+            role_responses={"android.app.role.SMS": (255, "ExCePtIoN: role unavailable\n")},
+            settings={"sms_default_application": (0, SMS + "\n")},
+        )
+        state = debloat.probe_device(make(fake))
+        self.assertEqual(state.roles["android.app.role.SMS"], [SMS])
+        self.assertNotIn("role:android.app.role.SMS", state.unresolved)
+
+    def test_incomplete_after_read_cannot_be_reported_as_verified(self):
+        fake = FakeDevice()
+        before = debloat.probe_device(make(fake))
+        fake.role_responses["android.app.role.SMS"] = (1, "error: service unavailable\n")
+        fake.settings["sms_default_application"] = (1, "error: unavailable\n")
+        after = debloat.probe_device(make(fake))
+        problems = debloat.verify(before, after)
+        self.assertTrue(any("could not verify" in problem for problem in problems), problems)
 
     def test_crlf_package_lists_are_parsed(self):
         self.assertEqual(debloat.parse_package_list("package:a.b\r\npackage:c.d\r\n"), {"a.b", "c.d"})
@@ -359,6 +566,22 @@ class ApplyRestoreTests(unittest.TestCase):
         self.assertEqual(home_action.method, "skip")
         self.assertTrue(fake.packages[HOME]["enabled"])
 
+    def test_apply_rechecks_holder_with_diagnostic_word_in_package_name(self):
+        errorfree = "com.example.errorfree"
+        fake = FakeDevice(
+            packages=BASE_PACKAGES + [errorfree],
+            role_responses={"android.app.role.SMS": (0, errorfree + "\n")},
+            settings={"sms_default_application": (0, SMS + "\n")},
+        )
+        adb = make(fake)
+        state = debloat.probe_device(adb)
+        plan = debloat.build_plan(state, [], debloat.load_never())
+        plan.items.append(debloat.PlanItem(errorfree, "junk", "edited in", "hand"))
+        record = debloat.apply_plan(adb, plan, state, "plan.json", False, self.record_path)
+        action = next(a for a in record.actions if a.package == errorfree)
+        self.assertEqual(action.method, "skip")
+        self.assertTrue(fake.packages[errorfree]["enabled"])
+
     def test_coloros_silent_refusal_is_a_failure_not_a_success(self):
         """OxygenOS 16 answers `pm disable-user` on its store with 'new state: default', exit 0."""
         fake = FakeDevice(refuse_disable=["com.samsung.android.app.spage"], refuse_style="coloros")
@@ -466,7 +689,7 @@ class CliTests(unittest.TestCase):
         real_adb = debloat.Adb
         debloat.Adb = lambda serial=None, adb_path=None, runner=None: real_adb(serial=serial, runner=fake)
         try:
-            with contextlib.redirect_stdout(buf):
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
                 rc = debloat.main(argv)
         finally:
             debloat.Adb = real_adb
@@ -521,6 +744,197 @@ class CliTests(unittest.TestCase):
                 self.assertFalse(fake.packages["com.facebook.system"]["enabled"])  # was disabled before us
             finally:
                 debloat.BACKUP_DIR = old_backup_dir
+
+    def test_android10_cli_apply_verifies_real_holders_and_restores(self):
+        fake = FakeDevice(
+            props=ANDROID10_PROPS,
+            roles="unknown_command",
+            settings={"dialer_default_application": (0, DIALER + "\n")},
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            old_backup_dir = debloat.BACKUP_DIR
+            debloat.BACKUP_DIR = Path(tmp)
+            try:
+                plan_path = Path(tmp) / "android10-plan.json"
+                rc, text = self.run_cli(fake, ["plan", "--no-uad", "--out", str(plan_path)])
+                self.assertEqual(rc, 0, text)
+
+                rc, text = self.run_cli(fake, ["apply", "--plan", str(plan_path), "--yes"])
+                self.assertEqual(rc, 0, text)
+                self.assertIn("Verified", text)
+                self.assertFalse(fake.packages["com.glance.internet"]["enabled"])
+                self.assertTrue(fake.packages[SMS]["enabled"])
+                self.assertTrue(fake.packages[DIALER]["enabled"])
+
+                record = next(Path(tmp).glob("record-*.json"))
+                rc, text = self.run_cli(fake, ["restore", "--record", str(record)])
+                self.assertEqual(rc, 0, text)
+                self.assertTrue(fake.packages["com.glance.internet"]["enabled"])
+            finally:
+                debloat.BACKUP_DIR = old_backup_dir
+
+    def test_inconclusive_role_fallback_blocks_apply_before_any_mutation(self):
+        for fallback in ("", "null\n", "nullXYZ\n"):
+            with self.subTest(fallback=repr(fallback)), tempfile.TemporaryDirectory() as tmp:
+                fake = FakeDevice(
+                    props=ANDROID10_PROPS,
+                    role_responses={
+                        "android.app.role.SMS": (255, "Unknown command: get-role-holders\n"),
+                        "android.app.role.DIALER": (0, "com.not.installed\n"),
+                    },
+                    settings={
+                        "sms_default_application": (0, fallback),
+                        "dialer_default_application": (0, fallback),
+                    },
+                )
+                old_backup_dir = debloat.BACKUP_DIR
+                debloat.BACKUP_DIR = Path(tmp)
+                try:
+                    plan_path = Path(tmp) / "incomplete-plan.json"
+                    rc, text = self.run_cli(fake, ["plan", "--no-uad", "--out", str(plan_path)])
+                    self.assertEqual(rc, 0, text)
+                    mutations_before = [cmd for cmd in fake.log if cmd.startswith("pm disable-user")]
+
+                    rc, text = self.run_cli(fake, ["apply", "--plan", str(plan_path), "--yes"])
+                    self.assertEqual(rc, 1, text)
+                    self.assertIn("essential device protection state is incomplete", text)
+                    mutations_after = [cmd for cmd in fake.log if cmd.startswith("pm disable-user")]
+                    self.assertEqual(mutations_after, mutations_before)
+                    self.assertTrue(fake.packages["com.glance.internet"]["enabled"])
+                finally:
+                    debloat.BACKUP_DIR = old_backup_dir
+
+    def test_separator_only_role_uses_valid_fallback(self):
+        fake = FakeDevice(
+            props=ANDROID10_PROPS,
+            role_responses={"android.app.role.SMS": (0, "; ;\n")},
+            settings={"sms_default_application": (0, SMS + "\n")},
+        )
+        state = debloat.probe_device(make(fake))
+        self.assertEqual(state.roles["android.app.role.SMS"], [SMS])
+        self.assertNotIn("role:android.app.role.SMS", state.unresolved)
+
+    def test_separator_only_role_with_inconclusive_fallback_blocks_apply_before_mutation(self):
+        fake = FakeDevice(
+            props=ANDROID10_PROPS,
+            role_responses={"android.app.role.SMS": (0, "; ;\n")},
+            settings={"sms_default_application": (0, "null\n")},
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            old_backup_dir = debloat.BACKUP_DIR
+            debloat.BACKUP_DIR = Path(tmp)
+            try:
+                plan_path = Path(tmp) / "separator-plan.json"
+                rc, text = self.run_cli(fake, ["plan", "--no-uad", "--out", str(plan_path)])
+                self.assertEqual(rc, 0, text)
+                rc, text = self.run_cli(fake, ["apply", "--plan", str(plan_path), "--yes"])
+                self.assertEqual(rc, 1, text)
+                self.assertIn("essential device protection state is incomplete", text)
+                self.assertNotIn("Verified", text)
+                self.assertFalse(any(cmd.startswith("pm disable-user") for cmd in fake.log))
+            finally:
+                debloat.BACKUP_DIR = old_backup_dir
+
+    def test_ambiguous_home_revalidation_blocks_apply_before_any_mutation(self):
+        for components in (("com.glance.internet", HOME), (HOME, "com.glance.internet")):
+            with self.subTest(components=components), tempfile.TemporaryDirectory() as tmp:
+                fake = FakeDevice(props=ANDROID10_PROPS)
+                old_backup_dir = debloat.BACKUP_DIR
+                debloat.BACKUP_DIR = Path(tmp)
+                try:
+                    plan_path = Path(tmp) / "ambiguous-home-plan.json"
+                    rc, text = self.run_cli(fake, ["plan", "--no-uad", "--out", str(plan_path)])
+                    self.assertEqual(rc, 0, text)
+                    fake.home_response = (
+                        0, "\n".join(f"{package}/.Launcher" for package in components) + "\n")
+                    before = [cmd for cmd in fake.log if cmd.startswith("pm disable-user")]
+                    rc, text = self.run_cli(fake, ["apply", "--plan", str(plan_path), "--yes"])
+                    self.assertEqual(rc, 1, text)
+                    self.assertIn("essential device protection state is incomplete", text)
+                    self.assertNotIn("Verified", text)
+                    self.assertEqual([cmd for cmd in fake.log if cmd.startswith("pm disable-user")], before)
+                    self.assertTrue(fake.packages["com.glance.internet"]["enabled"])
+                finally:
+                    debloat.BACKUP_DIR = old_backup_dir
+
+    def test_unknown_role_uses_fallback_or_blocks_apply_before_mutation(self):
+        for role, holder, setting in (
+                ("android.app.role.SMS", SMS, "sms_default_application"),
+                ("android.app.role.DIALER", DIALER, "dialer_default_application")):
+            for fallback, should_succeed in ((holder + "\n", True), ("null\n", False)):
+                with self.subTest(role=role, fallback=repr(fallback)), tempfile.TemporaryDirectory() as tmp:
+                    fake = FakeDevice(props=ANDROID10_PROPS)
+                    old_backup_dir = debloat.BACKUP_DIR
+                    debloat.BACKUP_DIR = Path(tmp)
+                    try:
+                        plan_path = Path(tmp) / "unknown-role-plan.json"
+                        rc, text = self.run_cli(fake, ["plan", "--no-uad", "--out", str(plan_path)])
+                        self.assertEqual(rc, 0, text)
+
+                        fake.role_responses[role] = (0, "uNkNoWn\n")
+                        fake.settings[setting] = (0, fallback)
+                        state = debloat.probe_device(make(fake))
+                        if should_succeed:
+                            self.assertEqual(state.roles[role], [holder])
+                            self.assertNotIn(f"role:{role}", state.unresolved)
+                        else:
+                            self.assertIn(f"role:{role}", state.unresolved)
+
+                        before = [cmd for cmd in fake.log if cmd.startswith("pm disable-user")]
+                        rc, text = self.run_cli(fake, ["apply", "--plan", str(plan_path), "--yes"])
+                        if should_succeed:
+                            self.assertEqual(rc, 0, text)
+                            self.assertIn("Verified", text)
+                        else:
+                            self.assertEqual(rc, 1, text)
+                            self.assertIn("essential device protection state is incomplete", text)
+                            self.assertNotIn("Verified", text)
+                            self.assertEqual([cmd for cmd in fake.log if cmd.startswith("pm disable-user")], before)
+                            self.assertTrue(fake.packages["com.glance.internet"]["enabled"])
+                    finally:
+                        debloat.BACKUP_DIR = old_backup_dir
+
+    def test_partial_sms_or_dialer_holder_stays_protected_and_blocks_apply(self):
+        for role, holder, setting, fallback in (
+                ("android.app.role.SMS", SMS, "sms_default_application", DIALER),
+                ("android.app.role.DIALER", DIALER, "dialer_default_application", SMS)):
+            for suffix in ("com.example.missing", "ErRoR: service unavailable",
+                           "com.example.errorfree/"):
+                with self.subTest(role=role, suffix=suffix), tempfile.TemporaryDirectory() as tmp:
+                    fake = FakeDevice(props=ANDROID10_PROPS)
+                    old_backup_dir = debloat.BACKUP_DIR
+                    debloat.BACKUP_DIR = Path(tmp)
+                    try:
+                        plan_path = Path(tmp) / "partial-role-plan.json"
+                        rc, text = self.run_cli(fake, ["plan", "--no-uad", "--out", str(plan_path)])
+                        self.assertEqual(rc, 0, text)
+
+                        separator = "\n" if suffix.startswith("ErRoR:") else ";"
+                        fake.role_responses[role] = (0, f"{holder}{separator}{suffix}\n")
+                        fake.settings[setting] = (0, fallback + "\\n")
+                        partial = debloat.probe_device(make(fake))
+                        self.assertEqual(partial.roles[role], [holder])
+                        self.assertIn(f"role:{role}", partial.unresolved)
+                        self.assertIn(holder, debloat.protected_packages(partial, debloat.load_never()))
+
+                        mutations_before = [cmd for cmd in fake.log if cmd.startswith("pm disable-user")]
+                        rc, text = self.run_cli(fake, ["apply", "--plan", str(plan_path), "--yes"])
+                        self.assertEqual(rc, 1, text)
+                        self.assertIn("essential device protection state is incomplete", text)
+                        self.assertNotIn("Verified", text)
+                        self.assertEqual([cmd for cmd in fake.log if cmd.startswith("pm disable-user")],
+                                         mutations_before)
+                        self.assertTrue(fake.packages[holder]["enabled"])
+                    finally:
+                        debloat.BACKUP_DIR = old_backup_dir
+
+    def test_confirmation_eof_is_a_deterministic_refusal(self):
+        class EofTty:
+            def isatty(self):
+                return True
+
+        with mock.patch("sys.stdin", EofTty()), mock.patch("builtins.input", side_effect=EOFError):
+            self.assertFalse(debloat.confirm("Proceed?"))
 
     def test_cli_reports_missing_adb_cleanly(self):
         import contextlib

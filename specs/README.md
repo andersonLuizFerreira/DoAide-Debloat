@@ -4,7 +4,7 @@ Base auditada: upstream `DoAideAi/DoAide-Debloat`, commit `aba57e422a3bf4abc1e90
 
 | Ordem | SPEC | Dependência | Status |
 |---|---|---|---|
-| 01 | Android 10 e testes de regressão | — | Pendente |
+| 01 | Android 10 e testes de regressão | — | Em revisão |
 | 02 | Política de segurança e validação de planos | 01 | Pendente |
 | 03 | Registro transacional e restauração | 02 | Pendente |
 | 04 | Inventário e perfil conservador Motorola | 03 | Pendente |
