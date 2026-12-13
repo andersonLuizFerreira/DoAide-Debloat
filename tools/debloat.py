@@ -120,18 +120,26 @@ class Adb:
         return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
 
     def run(self, *args: str, check: bool = True) -> str:
+        rc, out = self.run_result(*args)
+        if check and rc != 0:
+            raise AdbError(f"adb {' '.join(args)} failed (rc={rc}): {out.strip()}")
+        return out
+
+    def run_result(self, *args: str) -> Tuple[int, str]:
+        """Run adb while preserving its status for probes that must distinguish errors."""
         full: List[str] = []
         if self.serial:
             full += ["-s", self.serial]
         full += list(args)
         rc, out = self._runner(full)
         out = out.replace("\r\n", "\n").replace("\r", "\n")
-        if check and rc != 0:
-            raise AdbError(f"adb {' '.join(args)} failed (rc={rc}): {out.strip()}")
-        return out
+        return rc, out
 
     def shell(self, cmd: str, check: bool = True) -> str:
         return self.run("shell", cmd, check=check)
+
+    def shell_result(self, cmd: str) -> Tuple[int, str]:
+        return self.run_result("shell", cmd)
 
     def devices(self) -> List[Dict[str, str]]:
         out = self.run("devices", "-l")
@@ -200,6 +208,7 @@ class DeviceState:
     home: Optional[str]
     ime: Optional[str]
     roles: Dict[str, List[str]]
+    unresolved: Dict[str, str]
 
     @property
     def oem(self) -> str:
@@ -223,6 +232,7 @@ class DeviceState:
             "home": self.home,
             "keyboard": self.ime,
             "roles": self.roles,
+            "unresolved": self.unresolved,
         }
 
 
@@ -260,6 +270,37 @@ def package_of(component: str) -> Optional[str]:
     return component.split("/", 1)[0]
 
 
+def installed_package(value: str, packages: Set[str]) -> Optional[str]:
+    """Return only an exact installed package from a package/component response."""
+    package = package_of(value)
+    if package and PACKAGE_RE.fullmatch(package) and package in packages:
+        return package
+    return None
+
+
+def response_error(rc: int, out: str) -> Optional[str]:
+    """Describe shell failures without mistaking their words for package names."""
+    text = out.strip()
+    lower = text.lower()
+    markers = ("error", "exception", "not found", "unknown command", "can't find service",
+               "cannot find service", "permission denial")
+    if rc != 0 or any(marker in lower for marker in markers):
+        return text or f"command failed with status {rc}"
+    return None
+
+
+def essential_probe_errors(state: DeviceState) -> Dict[str, str]:
+    essential = {"home", "ime", "role:android.app.role.DIALER", "role:android.app.role.SMS"}
+    return {key: reason for key, reason in state.unresolved.items() if key in essential}
+
+
+def require_complete_protection(state: DeviceState) -> None:
+    errors = essential_probe_errors(state)
+    if errors:
+        details = "; ".join(f"{key}: {reason}" for key, reason in sorted(errors.items()))
+        raise PlanError(f"essential device protection state is incomplete; refusing changes: {details}")
+
+
 def probe_device(adb: Adb) -> DeviceState:
     serial = select_device(adb)
     props_all = parse_getprop(adb.shell("getprop"))
@@ -273,36 +314,78 @@ def probe_device(adb: Adb) -> DeviceState:
     uninstalled = with_uninstalled - packages
     third_party = parse_package_list(adb.shell("pm list packages -3", check=False)) & packages
 
+    unresolved: Dict[str, str] = {}
+
     home = None
-    out = adb.shell(f"cmd package resolve-activity --brief {HOME_INTENT}", check=False)
-    for line in reversed(out.splitlines()):
-        if "/" in line and not line.startswith("priority"):
-            home = package_of(line)
-            break
-    ime = package_of(adb.shell("settings get secure default_input_method", check=False))
+    rc, out = adb.shell_result(f"cmd package resolve-activity --brief {HOME_INTENT}")
+    error = response_error(rc, out)
+    if error:
+        unresolved["home"] = error
+    else:
+        candidates = [line.strip() for line in out.splitlines()
+                      if "/" in line and not line.lstrip().lower().startswith("priority")]
+        if candidates:
+            home = installed_package(candidates[-1], packages)
+        if not home:
+            unresolved["home"] = "no valid installed home package in response"
+
+    ime = None
+    rc, out = adb.shell_result("settings get secure default_input_method")
+    error = response_error(rc, out)
+    if error:
+        unresolved["ime"] = error
+    else:
+        ime = installed_package(out.strip(), packages)
+        if not ime:
+            unresolved["ime"] = "no valid installed input method in response"
 
     roles: Dict[str, List[str]] = {}
     for role in ROLES:
-        out = adb.shell(f"cmd role get-role-holders {role}", check=False).strip()
-        if not out or "Error" in out or "Exception" in out or "not found" in out.lower():
+        rc, out = adb.shell_result(f"cmd role get-role-holders {role}")
+        out = out.strip()
+        error = response_error(rc, out)
+        if error:
+            unresolved[f"role:{role}"] = error
             continue
-        holders = [h for h in re.split(r"[;\s]+", out) if re.fullmatch(r"[A-Za-z0-9_.]+", h)]
-        if holders:
-            roles[role] = holders
-    # Android 9 and older: no role manager, fall back to secure settings
-    if "android.app.role.SMS" not in roles:
-        pkg = package_of(adb.shell("settings get secure sms_default_application", check=False))
+        if not out or out.lower() == "unknown":
+            roles[role] = []
+            continue
+        tokens = [h for h in re.split(r"[;\s]+", out) if h]
+        holders = [h for h in tokens if PACKAGE_RE.fullmatch(h) and h in packages]
+        if len(holders) != len(tokens):
+            unresolved[f"role:{role}"] = "role response contained a non-installed or invalid package"
+            continue
+        roles[role] = holders
+
+    # Android 10 and older may lack get-role-holders. These settings are compatible fallbacks.
+    for role, setting in (("android.app.role.SMS", "sms_default_application"),
+                          ("android.app.role.DIALER", "dialer_default_application")):
+        if role in roles and roles[role]:
+            unresolved.pop(f"role:{role}", None)
+            continue
+        rc, out = adb.shell_result(f"settings get secure {setting}")
+        error = response_error(rc, out)
+        if error:
+            unresolved[f"role:{role}"] = error
+            roles.pop(role, None)
+            continue
+        value = out.strip()
+        if not value or value.lower().startswith("null"):
+            roles[role] = []
+            unresolved.pop(f"role:{role}", None)
+            continue
+        pkg = installed_package(value, packages)
         if pkg:
-            roles["android.app.role.SMS"] = [pkg]
-    if "android.app.role.DIALER" not in roles:
-        pkg = package_of(adb.shell("settings get secure dialer_default_application", check=False))
-        if pkg:
-            roles["android.app.role.DIALER"] = [pkg]
+            roles[role] = [pkg]
+            unresolved.pop(f"role:{role}", None)
+        else:
+            roles.pop(role, None)
+            unresolved[f"role:{role}"] = "fallback returned a non-installed or invalid package"
 
     return DeviceState(
         serial_hash=hashlib.sha256(serial.encode()).hexdigest()[:12],
         props=props, packages=packages, disabled=disabled, uninstalled=uninstalled,
-        third_party=third_party, home=home, ime=ime, roles=roles,
+        third_party=third_party, home=home, ime=ime, roles=roles, unresolved=unresolved,
     )
 
 
@@ -680,11 +763,25 @@ def drift(record: Record, state: DeviceState) -> List[Action]:
 
 def verify(state_before: DeviceState, state_after: DeviceState) -> List[str]:
     problems: List[str] = []
+    for key, reason in sorted(essential_probe_errors(state_after).items()):
+        problems.append(f"could not verify {key}: {reason}")
     if state_before.home and state_after.home != state_before.home:
         problems.append(f"home screen changed from {state_before.home} to {state_after.home}")
     if state_before.ime and state_after.ime != state_before.ime:
         problems.append(f"keyboard changed from {state_before.ime} to {state_after.ime}")
     for role, holders in state_before.roles.items():
+        key = f"role:{role}"
+        if key in state_after.unresolved:
+            if key not in essential_probe_errors(state_after):
+                problems.append(f"could not verify {ROLES.get(role, role)}: {state_after.unresolved[key]}")
+            continue
+        after_holders = state_after.roles.get(role)
+        if after_holders is None:
+            problems.append(f"could not verify {ROLES.get(role, role)} holders")
+            continue
+        if set(after_holders) != set(holders):
+            problems.append(f"{ROLES.get(role, role)} holders changed from "
+                            f"{sorted(holders)} to {sorted(after_holders)}")
         for holder in holders:
             if holder in state_after.disabled or holder not in state_after.packages:
                 problems.append(f"{ROLES.get(role, role)} {holder} is no longer enabled")
@@ -809,6 +906,10 @@ def cmd_probe(args: argparse.Namespace) -> int:
         if role == "android.app.role.HOME" and holders == [state.home]:
             continue
         print(f"{ROLES.get(role, role).capitalize() + ':':<13}{', '.join(holders)}")
+    if state.unresolved:
+        print("Unresolved reads (not treated as packages):")
+        for key, reason in sorted(state.unresolved.items()):
+            print(f"  {key}: {reason}")
     print(f"Protected:   {len(protected)} packages will never be touched")
     return 0
 
@@ -858,13 +959,17 @@ def cmd_plan(args: argparse.Namespace) -> int:
 def confirm(prompt: str) -> bool:
     if not sys.stdin.isatty():
         return False
-    return input(f"{prompt} [y/N] ").strip().lower() in ("y", "yes")
+    try:
+        return input(f"{prompt} [y/N] ").strip().lower() in ("y", "yes")
+    except EOFError:
+        return False
 
 
 def cmd_apply(args: argparse.Namespace) -> int:
     plan = plan_from_dict(read_json(Path(args.plan)))
     adb = make_adb(args)
     state = probe_device(adb)
+    require_complete_protection(state)
     if args.dry_run:
         for item in plan.items:
             print(f"adb shell pm disable-user --user {USER} {item.package}")
@@ -907,7 +1012,13 @@ def cmd_apply(args: argparse.Namespace) -> int:
             print(f"  - {problem}")
         restore_record(adb, record, progress=print_action)
         return 1
-    print(f"Verified: home, keyboard, phone and messaging apps unchanged.")
+    print("Verified: home, keyboard, phone and messaging holders unchanged.")
+    optional_unresolved = {key: reason for key, reason in after.unresolved.items()
+                           if key not in essential_probe_errors(after)}
+    if optional_unresolved:
+        print("Not verified (optional role reads unavailable):")
+        for key, reason in sorted(optional_unresolved.items()):
+            print(f"  {key}: {reason}")
     print(f"Undo any time: tools/debloat.py restore --record {record_path}")
     return 0
 

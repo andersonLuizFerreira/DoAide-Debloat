@@ -55,7 +55,8 @@ class FakeDevice:
     """Just enough of `adb` to drive the tool. Mutations are recorded in `log`."""
 
     def __init__(self, props=None, packages=None, disabled=(), refuse_disable=(), serial="FAKE123",
-                 roles=True, refuse_style="samsung"):
+                 roles=True, refuse_style="samsung", role_responses=None, settings=None,
+                 home_response=None):
         self.props = dict(props or SAMSUNG_PROPS)
         self.packages = {p: {"installed": True, "enabled": True} for p in (packages or BASE_PACKAGES)}
         for p in disabled:
@@ -64,6 +65,9 @@ class FakeDevice:
         self.refuse_style = refuse_style
         self.serial = serial
         self.roles_supported = roles
+        self.role_responses = role_responses or {}
+        self.settings = settings or {}
+        self.home_response = home_response
         self.log = []
 
     # -- state helpers
@@ -99,16 +103,24 @@ class FakeDevice:
                 pkgs = self.installed()
             return 0, "".join(f"package:{p}\r\n" for p in pkgs)   # CRLF on purpose
         if parts[:3] == ["cmd", "package", "resolve-activity"]:
+            if self.home_response is not None:
+                return self.home_response
             return 0, ("priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true\n"
                        f"{HOME}/.activities.LauncherActivity\n")
         if parts[:3] == ["settings", "get", "secure"]:
             key = parts[3]
             values = {"default_input_method": f"{IME}/.service.HoneyBoardService",
                       "sms_default_application": SMS}
+            if key in self.settings:
+                return self.settings[key]
             return 0, values.get(key, "null") + "\n"
         if parts[:2] == ["settings", "list"]:
             return 0, "some_setting=1\n"
         if parts[:3] == ["cmd", "role", "get-role-holders"]:
+            if parts[3] in self.role_responses:
+                return self.role_responses[parts[3]]
+            if self.roles_supported == "unknown_command":
+                return 255, "Unknown command: get-role-holders\n"
             if not self.roles_supported:
                 return 1, "Error: unknown command 'role'\n"
             holders = {"android.app.role.HOME": HOME, "android.app.role.DIALER": DIALER,
@@ -170,8 +182,82 @@ class ProbeTests(unittest.TestCase):
         fake = FakeDevice(roles=False)
         state = debloat.probe_device(make(fake))
         self.assertEqual(state.roles.get("android.app.role.SMS"), [SMS])
-        self.assertNotIn("android.app.role.DIALER", state.roles)   # no setting on the fake
+        self.assertEqual(state.roles.get("android.app.role.DIALER"), [])  # successful null setting
         self.assertEqual(state.home, HOME)
+
+    def test_android10_unknown_subcommand_uses_valid_fallback_without_false_rollback(self):
+        fake = FakeDevice(roles="unknown_command",
+                          settings={"dialer_default_application": (0, DIALER + "\n")})
+        before = debloat.probe_device(make(fake))
+        after = debloat.probe_device(make(fake))
+        self.assertEqual(before.roles["android.app.role.SMS"], [SMS])
+        self.assertEqual(before.roles["android.app.role.DIALER"], [DIALER])
+        self.assertNotIn("Unknown", json.dumps(before.roles))
+        self.assertEqual(debloat.essential_probe_errors(before), {})
+        self.assertEqual(debloat.verify(before, after), [])
+
+    def test_role_errors_are_case_insensitive_and_empty_success_is_not_an_error(self):
+        fake = FakeDevice(
+            role_responses={
+                "android.app.role.HOME": (0, "uNkNoWn\n"),
+                "android.app.role.BROWSER": (1, "EXCEPTION: UNKNOWN COMMAND\n"),
+                "android.app.role.EMERGENCY": (0, "\n"),
+            })
+        state = debloat.probe_device(make(fake))
+        self.assertEqual(state.roles["android.app.role.HOME"], [])
+        self.assertEqual(state.roles["android.app.role.EMERGENCY"], [])
+        self.assertIn("role:android.app.role.BROWSER", state.unresolved)
+
+    def test_only_exact_installed_packages_are_accepted_from_roles_and_fallbacks(self):
+        fake = FakeDevice(
+            role_responses={
+                "android.app.role.HOME": (0, f"{HOME}\nnot/a/package\n"),
+                "android.app.role.SMS": (0, "com.not.installed\n"),
+                "android.app.role.DIALER": (255, "Unknown command: get-role-holders\n"),
+            },
+            settings={
+                "sms_default_application": (0, "not a package\n"),
+                "dialer_default_application": (0, "com.not.installed/.Dialer\n"),
+            })
+        state = debloat.probe_device(make(fake))
+        self.assertNotIn("android.app.role.HOME", state.roles)
+        self.assertNotIn("android.app.role.SMS", state.roles)
+        self.assertNotIn("android.app.role.DIALER", state.roles)
+        errors = debloat.essential_probe_errors(state)
+        self.assertIn("role:android.app.role.SMS", errors)
+        self.assertIn("role:android.app.role.DIALER", errors)
+        with self.assertRaises(debloat.PlanError):
+            debloat.require_complete_protection(state)
+
+    def test_home_and_ime_must_resolve_to_installed_packages(self):
+        fake = FakeDevice(
+            home_response=(0, "com.not.installed/.Home\n"),
+            settings={"default_input_method": (0, "Unknown\n")})
+        state = debloat.probe_device(make(fake))
+        self.assertIsNone(state.home)
+        self.assertIsNone(state.ime)
+        self.assertEqual(set(debloat.essential_probe_errors(state)), {"home", "ime"})
+
+    def test_multiple_holders_are_preserved_and_real_holder_change_fails_verification(self):
+        second = "com.example.thirdparty"
+        fake = FakeDevice(role_responses={
+            "android.app.role.SMS": (0, f"{SMS};{second}\n"),
+        })
+        before = debloat.probe_device(make(fake))
+        self.assertEqual(before.roles["android.app.role.SMS"], [SMS, second])
+        fake.role_responses["android.app.role.SMS"] = (0, f"{second}\n")
+        after = debloat.probe_device(make(fake))
+        problems = debloat.verify(before, after)
+        self.assertTrue(any("holders changed" in problem for problem in problems), problems)
+
+    def test_incomplete_after_read_cannot_be_reported_as_verified(self):
+        fake = FakeDevice()
+        before = debloat.probe_device(make(fake))
+        fake.role_responses["android.app.role.SMS"] = (1, "error: service unavailable\n")
+        fake.settings["sms_default_application"] = (1, "error: unavailable\n")
+        after = debloat.probe_device(make(fake))
+        problems = debloat.verify(before, after)
+        self.assertTrue(any("could not verify" in problem for problem in problems), problems)
 
     def test_crlf_package_lists_are_parsed(self):
         self.assertEqual(debloat.parse_package_list("package:a.b\r\npackage:c.d\r\n"), {"a.b", "c.d"})
