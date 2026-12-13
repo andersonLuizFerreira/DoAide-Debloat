@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "repository": "andersonLuizFerreira/DoAide-Debloat",
-  "enabled": true,
-  "revision": 18,
+  "enabled": false,
+  "revision": 19,
   "active_spec": "02",
   "status": "changes_requested",
   "pr": 2,
@@ -17,5 +17,5 @@
     "01"
   ],
   "updated_at": "2026-12-13",
-  "note": "SPEC 02, PR #2. Rodada 7 histórica é o último pedido. Corrigir em lote apenas riscos graves de recuperação parcial e mudança de perfil, com testes pertinentes. Depois validar pontualmente. Sem homologação física."
+  "note": "Pausa de migração V2 autorizada pelo proprietário. Preservar PR #2 e rodada histórica; não executar nem mesclar."
 }
