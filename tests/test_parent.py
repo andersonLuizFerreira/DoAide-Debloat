@@ -455,6 +455,17 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual([result.status for result in results], ["done"])
         self.assertIn(A11Y, fake.secure["enabled_accessibility_services"])
 
+    def test_parent_record_accepts_mixed_listener_history_and_skipped_changes(self):
+        fake = mum_phone()
+        state = debloat.probe_device(make(fake))
+        record = parent.ParentRecord("now", state.summary(), "", [
+            parent.Change("listener:" + LISTENER, "listener", LISTENER, "", "done",
+                          {"value": "com.oplus.notificationmanager:" + LISTENER}, "removed"),
+            parent.Change("revoke:skipped", "revoke", LOAN, READ_SMS, "skipped", {}, "already absent"),
+        ])
+        loaded = parent.record_from_dict(json.loads(json.dumps(parent.record_to_dict(record))))
+        self.assertEqual(len(loaded.changes), 2)
+
     def test_legacy_unknown_sources_switch_off_and_back(self):
         fake = mum_phone(sdk="25")
         fake.secure["install_non_market_apps"] = "1"

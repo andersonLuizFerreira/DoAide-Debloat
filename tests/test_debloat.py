@@ -639,6 +639,27 @@ class ApplyRestoreTests(unittest.TestCase):
             debloat.apply_plan(adb, plan, state, "plan.json", False, self.record_path)
         self.assertTrue(fake.packages[HOME]["enabled"])
 
+    def test_apply_refuses_target_that_becomes_live_launcher_before_write(self):
+        fake = FakeDevice()
+        adb = make(fake)
+        state = debloat.probe_device(adb)
+        plan = debloat.build_plan(state, debloat.load_entries(debloat.profile_files("samsung")), debloat.load_never())
+        real_probe = debloat.probe_device
+        calls = 0
+        def live_launcher(device):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                fake.home_response = (0, "com.glance.internet/.LiveLauncher\n")
+            return real_probe(device)
+        try:
+            debloat.probe_device = live_launcher
+            with self.assertRaisesRegex(debloat.PlanError, "live conservative policy"):
+                debloat.apply_plan(adb, plan, state, "plan.json", False, self.record_path)
+        finally:
+            debloat.probe_device = real_probe
+        self.assertFalse(any(command.startswith("pm disable-user") for command in fake.log))
+
     def test_apply_rechecks_holder_with_diagnostic_word_in_package_name(self):
         errorfree = "com.example.errorfree"
         fake = FakeDevice(

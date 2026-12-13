@@ -621,6 +621,25 @@ def require_plan_selection(plan: "Plan", state: DeviceState) -> None:
         raise PlanError("plan selection no longer matches the local conservative policy")
 
 
+def require_live_plan_target(plan: "Plan", state: DeviceState, package: str) -> None:
+    """Authorize one pending write from the immediately preceding device read.
+
+    A batch may already have disabled earlier items, so rebuilding the entire
+    plan cannot be compared byte-for-byte here.  Rebuild it nevertheless and
+    require that the *still enabled* target remains eligible under the current
+    protections and local metadata.
+    """
+    require_complete_protection(state)
+    require_plan_binding(plan, state)
+    policy = plan_policy(plan)
+    rebuilt = build_plan(state, load_entries(profile_files(state.oem)), load_never(),
+                         keep=policy["keep"], remove=policy["remove"],
+                         broad=policy["broad"], uad=uadlist.load(offline=True),
+                         profiles=[path.name for path in profile_files(state.oem)])
+    if package not in rebuilt.packages():
+        raise PlanError(f"{package} is no longer eligible under the live conservative policy")
+
+
 # --------------------------------------------------------------------------- plan
 
 
@@ -887,7 +906,6 @@ def disable_package(adb: Adb, pkg: str, allow_uninstall: bool = False) -> Action
 
 def apply_plan(adb: Adb, plan: Plan, state: DeviceState, plan_file: str, allow_uninstall: bool,
                record_path: Path, progress: Optional[Callable[[Action], None]] = None) -> Record:
-    live_protected = protected_packages(state, load_never())
     record = Record(created=time.strftime("%Y-%m-%dT%H:%M:%S%z"), device=state.summary(),
                     plan_file=plan_file, allow_uninstall=allow_uninstall)
     if allow_uninstall:
@@ -899,14 +917,18 @@ def apply_plan(adb: Adb, plan: Plan, state: DeviceState, plan_file: str, allow_u
     write_json(record_path, record_to_dict(record))
     for item in plan.items:
         pkg = item.package
-        # Selection was validated as a whole above.  Any later disagreement is
-        # an unsafe device-state change, not an item to silently skip.
-        if pkg in live_protected or pkg not in state.packages or pkg in state.disabled:
+        # Nothing read before this point authorizes a write.  A launcher or an
+        # unresolved essential role that appears while the owner is deciding
+        # must stop this batch before its next command.
+        live_state = probe_device(adb)
+        require_live_plan_target(plan, live_state, pkg)
+        live_protected = protected_packages(live_state, load_never())
+        if pkg in live_protected or pkg not in live_state.packages or pkg in live_state.disabled:
             raise PlanError(f"device state changed before {pkg}; refusing remaining changes")
         # A prior dependent may have refused the disable.  Do not then disable
         # its dependency merely because both packages were in the original plan.
         try:
-            _require_effective_dependencies(probe_device(adb), {pkg}, dependency_metadata)
+            _require_effective_dependencies(live_state, {pkg}, dependency_metadata)
         except PlanError as exc:
             action = Action(pkg, "disable", False, str(exc), False, True)
             record.actions.append(action)
@@ -1432,10 +1454,24 @@ def cmd_check(args: argparse.Namespace) -> int:
     live_protected = protected_packages(state, load_never())
     fixed = 0
     for action in undone:
+        # Re-read every time: an item can become protected (or essential role
+        # probing can become incomplete) between two otherwise safe fixes.
+        live_state = probe_device(adb)
+        require_complete_protection(live_state)
+        require_record_binding(record, live_state)
+        live_allowed = {item.package for item in build_plan(
+            live_state, load_entries(profile_files(live_state.oem)), load_never(),
+            uad=uadlist.load(offline=True),
+            profiles=[path.name for path in profile_files(live_state.oem)]).items}
+        if action.package not in live_allowed:
+            print(f"  skip {action.package}: no longer eligible under the live conservative policy")
+            break
+        live_protected = protected_packages(live_state, load_never())
         if action.package in live_protected:
             print(f"  skip {action.package}: {live_protected[action.package]}")
-            continue
+            break
         require_valid_package(action.package, "record package")
+        _require_effective_dependencies(live_state, {action.package}, dependency_metadata)
         result = disable_package(adb, action.package)
         # Do not trust a success-looking shell response.  Check both the item
         # and the essential roles before considering the next drifted package.

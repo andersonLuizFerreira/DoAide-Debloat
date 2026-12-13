@@ -1004,16 +1004,26 @@ def _valid_prior_state(change: Change) -> bool:
             value is None or (isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.-]+", value))
             for value in before.values()))
     if change.kind == "revoke":
-        return before == {"granted": "true"}
+        return before == {"granted": "true"} or (change.status == "skipped" and not before)
     if change.kind == "unknown-sources":
         return set(before) <= {"value"} and before.get("value") in (None, "0", "1")
     if change.kind in {"accessibility", "listener"}:
+        if change.status == "skipped" and not before:
+            return True
         value = before.get("value")
         if set(before) != {"value"} or not isinstance(value, str):
             return False
-        return all("/" in component and all(re.fullmatch(r"[A-Za-z0-9_.$]+", part)
-                                              for part in component.split("/", 1))
-                   for component in split_components(value))
+        for component in split_components(value):
+            package, separator, class_name = component.partition("/")
+            if not re.fullmatch(r"[A-Za-z0-9_.]+", package):
+                return False
+            # Settings histories may legitimately mix an old package-only
+            # listener entry with component entries.  Only the later target is
+            # passed to a command; preserve that history without accepting
+            # shell syntax in either form.
+            if separator and (not class_name or not re.fullmatch(r"[A-Za-z0-9_.$]+", class_name)):
+                return False
+        return True
     return change.kind == "disable" and not before
 
 

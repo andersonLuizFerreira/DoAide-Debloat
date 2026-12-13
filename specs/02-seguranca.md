@@ -1,5 +1,5 @@
 # SPEC 02 — Proteção e aplicação fail-closed
-Status: Em revisão (rodada 5) | Dependência: 01
+Status: Em revisão (rodada 7) | Dependência: 01
 
 ## Requisitos
 - Política conservadora centralizada aplicada em `plan`, `apply`, `check --fix` e demais caminhos de mutação do fork. Desabilitar fluxo de desinstalação de usuário e impedir `--broad` no fluxo Motorola. Modos parent/xray fora do escopo e sem uso automático; impedir modos de modificação alternativos de contornar política.
@@ -128,3 +128,18 @@ Testes para pacote protegido, plano/record de outro dispositivo, hash ausente, i
   `python tools/validate_lists.py`,
   `python -m py_compile tools/debloat.py tools/parent.py tools/xray.py` e
   `git diff --check`, todos aprovados.
+
+## Evidências — rodada 7
+
+- Antes de cada `pm disable-user`, `apply` agora reconstrói a elegibilidade do
+  alvo a partir da leitura imediatamente anterior à escrita: vínculo, papéis
+  essenciais, proteção, inventário e metadados locais são rechecados. Em
+  `check --fix`, a mesma releitura é feita para cada item de drift; uma dúvida
+  ou mudança de proteção interrompe o lote antes do próximo comando.
+- O parser de records parent aceita histórico legítimo de listeners que mistura
+  entrada de pacote e componente, e estados anteriores vazios de ações puladas.
+  Os argumentos que podem ser enviados ao ADB permanecem estritamente
+  validados; registros adulterados continuam recusados antes de escrita.
+- Testes de regressão cobrem leitura essencial inconclusiva imediatamente antes
+  da escrita e serialização de record parent com listener misto e ação pulada.
+  Homologação física não foi realizada.
