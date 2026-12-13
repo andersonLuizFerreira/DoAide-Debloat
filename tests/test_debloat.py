@@ -480,11 +480,11 @@ class PlanTests(unittest.TestCase):
         plan_no_uad = self.plan(broad="oem", uad=None)
         self.assertTrue(any("unavailable" in w for w in plan_no_uad.warnings))
 
-    def test_needed_by_warning_when_dependant_stays(self):
+    def test_needed_by_enabled_dependant_refuses_the_whole_plan(self):
         uad = {"com.samsung.android.app.tips": {"list": "Oem", "removal": "Recommended", "description": "Tips",
                                                  "neededBy": ["com.example.thirdparty"]}}
-        plan = self.plan(uad=uad)
-        self.assertTrue(any("needed by com.example.thirdparty" in w for w in plan.warnings))
+        with self.assertRaisesRegex(debloat.PlanError, "needed by enabled package"):
+            self.plan(uad=uad)
 
     def test_plan_round_trips_through_json(self):
         plan = self.plan(remove=["com.samsung.android.spay"])
@@ -589,9 +589,8 @@ class ApplyRestoreTests(unittest.TestCase):
         state = debloat.probe_device(adb)
         plan = debloat.build_plan(state, debloat.load_entries(debloat.profile_files("samsung")), debloat.load_never())
         plan.items.append(debloat.PlanItem(HOME, "junk", "edited in", "hand"))
-        record = debloat.apply_plan(adb, plan, state, "plan.json", False, self.record_path)
-        home_action = next(a for a in record.actions if a.package == HOME)
-        self.assertEqual(home_action.method, "skip")
+        with self.assertRaisesRegex(debloat.PlanError, "selection"):
+            debloat.apply_plan(adb, plan, state, "plan.json", False, self.record_path)
         self.assertTrue(fake.packages[HOME]["enabled"])
 
     def test_apply_rechecks_holder_with_diagnostic_word_in_package_name(self):
@@ -605,9 +604,8 @@ class ApplyRestoreTests(unittest.TestCase):
         state = debloat.probe_device(adb)
         plan = debloat.build_plan(state, [], debloat.load_never())
         plan.items.append(debloat.PlanItem(errorfree, "junk", "edited in", "hand"))
-        record = debloat.apply_plan(adb, plan, state, "plan.json", False, self.record_path)
-        action = next(a for a in record.actions if a.package == errorfree)
-        self.assertEqual(action.method, "skip")
+        with self.assertRaisesRegex(debloat.PlanError, "selection"):
+            debloat.apply_plan(adb, plan, state, "plan.json", False, self.record_path)
         self.assertTrue(fake.packages[errorfree]["enabled"])
 
     def test_coloros_silent_refusal_is_a_failure_not_a_success(self):
@@ -761,7 +759,7 @@ class CliTests(unittest.TestCase):
                 fake.shell("pm enable --user 0 com.glance.internet")           # "firmware update"
                 rc, text = self.run_cli(fake, ["check", "--record", str(records[0])])
                 self.assertEqual(rc, 1, text)
-                rc, text = self.run_cli(fake, ["check", "--record", str(records[0]), "--fix"])
+                rc, text = self.run_cli(fake, ["check", "--record", str(records[0]), "--fix", "--yes"])
                 self.assertEqual(rc, 0, text)
                 self.assertFalse(fake.packages["com.glance.internet"]["enabled"])
 

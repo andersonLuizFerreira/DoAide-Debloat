@@ -10,7 +10,7 @@ Status: Em revisão (rodada 1) | Dependência: 01
 ## Aceitação
 Testes para pacote protegido, plano/record de outro dispositivo, hash ausente, injeção de caracteres, firmware divergente, conflito keep/remove, dependência, erro de leitura, `check --fix`, tentativa de desinstalação e dry-run. Nenhum comando de alteração quando condição de segurança falhar. Documentar limites e políticas.
 
-## Evidências — rodada 1
+## Evidências — rodada 2
 
 - Plano serializado agora declara esquema/versão, hash não vazio do aparelho,
   identidade de firmware e hash do conjunto elegível. `apply` revalida todos
@@ -27,6 +27,19 @@ Testes para pacote protegido, plano/record de outro dispositivo, hash ausente, i
   `python tools/validate_lists.py`,
   `python -m py_compile tools/debloat.py tools/parent.py tools/xray.py` e
   `git diff --check`, todos aprovados.
-- Limites desta rodada: a ampliação documentada de `never-disable`, a política
-  de dependências desconhecidas e a revisão dos caminhos mutáveis de parent/xray
-  continuam pendentes de revisão técnica; não houve homologação física.
+- A seleção do plano passa a guardar apenas os parâmetros revisados (`keep`,
+  `remove` e `broad`) e é reconstruída localmente, contra inventário e perfis
+  atuais, antes de qualquer escrita. Alterações de itens, perfil/OEM, exclusões
+  ou dependências habilitadas recusam o lote inteiro. Seleção ampla depende de
+  dados locais; nunca baixa uma lista durante `apply`.
+- Após a confirmação, `apply` consulta novamente aparelho, firmware, inventário
+  e proteções; cada resposta de desativação é conferida no estado real. Uma
+  divergência interrompe o restante do lote. `check --fix` agora requer
+  consentimento explícito e reavalia a elegibilidade local.
+- Records agora têm estrutura/versionamento e hash de aparelho obrigatórios;
+  restore e backup recusam vínculo ausente, diferente ou campos de pacote
+  inválidos antes de escrever. O caminho de desativação no modo `parent` é
+  recusado para não contornar o fluxo de plano conservador.
+- Limites: `never-disable` permanece deliberadamente baseado em lista e leitura
+  ao vivo, sem inferência por nome de fabricante; homologação física continua
+  separada e não foi realizada.

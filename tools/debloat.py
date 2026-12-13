@@ -48,7 +48,7 @@ BACKUP_DIR = Path(os.environ.get("DOAIDE_DEBLOAT_HOME", str(REPO / "backups")))
 
 USER = "0"
 PLAN_SCHEMA = "doaide-debloat-plan"
-PLAN_VERSION = 2
+PLAN_VERSION = 3
 SERIAL_HASH_RE = re.compile(r"^[0-9a-f]{12}$")
 CATEGORIES = ("ads", "telemetry", "junk", "ask")
 ACTIVE_CATEGORIES = ("ads", "telemetry", "junk")
@@ -581,6 +581,44 @@ def require_plan_binding(plan: "Plan", state: DeviceState) -> None:
         require_valid_package(item.package, "plan package")
 
 
+def plan_policy(plan: "Plan") -> Dict[str, object]:
+    """Return the small, reproducible selection input stored with a plan."""
+    policy = plan.policy
+    if not isinstance(policy, dict):
+        raise PlanError("plan has no valid selection policy")
+    for key in ("keep", "remove"):
+        values = policy.get(key)
+        if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
+            raise PlanError("plan has invalid selection policy")
+        for value in values:
+            require_valid_package(value, f"plan policy {key}")
+    broad = policy.get("broad")
+    if broad not in (None, "oem", "all"):
+        raise PlanError("plan has invalid selection policy")
+    return policy
+
+
+def require_plan_selection(plan: "Plan", state: DeviceState) -> None:
+    """Rebuild a plan locally so a hand-edited item cannot reach ADB."""
+    if plan.oem != state.oem:
+        raise PlanError("plan OEM profile does not match the connected device")
+    expected_profiles = [path.name for path in profile_files(state.oem)]
+    if plan.profiles != expected_profiles:
+        raise PlanError("plan profiles do not match the connected device")
+    policy = plan_policy(plan)
+    broad = policy["broad"]
+    # Never fetch a changing community list while authorizing a mutation.  A
+    # broad plan without a locally available list fails closed on comparison.
+    uad = uadlist.load(offline=True) if broad else None
+    rebuilt = build_plan(state, load_entries(profile_files(state.oem)), load_never(),
+                         keep=policy["keep"], remove=policy["remove"], broad=broad,
+                         uad=uad, profiles=expected_profiles)
+    actual = [(item.package, item.category, item.note, item.source) for item in plan.items]
+    expected = [(item.package, item.category, item.note, item.source) for item in rebuilt.items]
+    if actual != expected:
+        raise PlanError("plan selection no longer matches the local conservative policy")
+
+
 # --------------------------------------------------------------------------- plan
 
 
@@ -605,6 +643,7 @@ class Plan:
     questions: List[Dict[str, str]]
     warnings: List[str]
     skipped: Dict[str, List[str]]
+    policy: Dict[str, object] = field(default_factory=dict)
 
     def packages(self) -> List[str]:
         return [item.package for item in self.items]
@@ -692,7 +731,7 @@ def build_plan(state: DeviceState, entries: Sequence[Entry], never_patterns: Seq
             raise PlanError(f"{item.package} is marked {meta['removal']} by the community list")
         for needer in meta["neededBy"]:
             if needer in state.packages and needer not in items and needer not in state.disabled:
-                warnings.append(f"{item.package} is needed by {needer}, which stays enabled")
+                raise PlanError(f"{item.package} is needed by enabled package {needer}")
 
     for pkg in items:
         if pkg in protected:  # belt and braces: the plan can never contain a protected package
@@ -705,12 +744,13 @@ def build_plan(state: DeviceState, entries: Sequence[Entry], never_patterns: Seq
                              ("ro.build.display.id", "ro.build.version.sdk")},
                 "eligible_hash": package_set_hash(state.packages)},
         oem=state.oem,
-        profiles=list(profiles),
+        profiles=list(profiles) or [path.name for path in profile_files(state.oem)],
         protected=protected,
         items=sorted(items.values(), key=lambda i: (i.category, i.package)),
         questions=questions,
         warnings=warnings,
         skipped=skipped,
+        policy={"keep": sorted(keep_set), "remove": sorted(remove_set), "broad": broad},
     )
 
 
@@ -738,6 +778,9 @@ def plan_from_dict(data: Dict[str, object]) -> Plan:
             raise PlanError("plan item has invalid text fields")
         items.append(PlanItem(package, category, note, source,
                               str(raw.get("uad_removal", "")), str(raw.get("uad_description", ""))))
+    policy = data.get("policy")
+    if not isinstance(policy, dict):
+        raise PlanError("plan has invalid selection policy")
     return Plan(
         created=str(data.get("created", "")),
         device=dict(raw_device),
@@ -748,6 +791,7 @@ def plan_from_dict(data: Dict[str, object]) -> Plan:
         questions=list(data.get("questions", [])),  # type: ignore[arg-type]
         warnings=list(data.get("warnings", [])),  # type: ignore[arg-type]
         skipped=dict(data.get("skipped", {})),  # type: ignore[arg-type]
+        policy=dict(policy),
     )
 
 
@@ -779,6 +823,8 @@ def disable_package(adb: Adb, pkg: str, allow_uninstall: bool = False) -> Action
         raise PlanError("user uninstall is disabled by the conservative policy")
     out = adb.shell(f"pm disable-user --user {USER} {pkg}", check=False)
     if "new state: disabled" in out:
+        # Output is only a hint.  The caller also probes the package state
+        # before recording a successful mutation.
         return Action(pkg, "disable", True, out.strip())
     return Action(pkg, "disable", False, out.strip())
 
@@ -792,35 +838,75 @@ def apply_plan(adb: Adb, plan: Plan, state: DeviceState, plan_file: str, allow_u
         raise PlanError("user uninstall is disabled by the conservative policy")
     require_complete_protection(state)
     require_plan_binding(plan, state)
+    require_plan_selection(plan, state)
     write_json(record_path, record_to_dict(record))
     for item in plan.items:
         pkg = item.package
-        if pkg in live_protected:
-            action = Action(pkg, "skip", False, f"refused: {live_protected[pkg]}")
-        elif pkg not in state.packages:
-            action = Action(pkg, "skip", False, "not installed")
-        elif pkg in state.disabled:
-            action = Action(pkg, "skip", True, "already disabled")
-        else:
-            action = disable_package(adb, pkg, allow_uninstall)
+        # Selection was validated as a whole above.  Any later disagreement is
+        # an unsafe device-state change, not an item to silently skip.
+        if pkg in live_protected or pkg not in state.packages or pkg in state.disabled:
+            raise PlanError(f"device state changed before {pkg}; refusing remaining changes")
+        action = disable_package(adb, pkg, allow_uninstall)
+        if action.ok:
+            after_item = probe_device(adb)
+            if pkg not in after_item.disabled or verify(state, after_item):
+                action = Action(pkg, "disable", False,
+                                action.output + "\nstate verification failed after disable")
         record.actions.append(action)
         write_json(record_path, record_to_dict(record))   # survive an interrupted run
         if progress:
             progress(action)
+        if "state verification failed" in action.output:
+            break
     return record
 
 
 def record_to_dict(record: Record) -> Dict[str, object]:
     data = asdict(record)
-    data["version"] = 1
+    data["version"] = 2
     return data
 
 
 def record_from_dict(data: Dict[str, object]) -> Record:
-    actions = [Action(**a) for a in data.get("actions", [])]  # type: ignore[arg-type]
+    if not isinstance(data, dict) or data.get("version") != 2 or not isinstance(data.get("actions"), list):
+        raise PlanError("unsupported or malformed record")
+    actions: List[Action] = []
+    for raw in data["actions"]:  # type: ignore[index]
+        if not isinstance(raw, dict):
+            raise PlanError("record action is not an object")
+        package = require_valid_package(raw.get("package"), "record package")
+        method, ok, output = raw.get("method"), raw.get("ok"), raw.get("output")
+        if method not in ("disable", "uninstall-user") or not isinstance(ok, bool) or not isinstance(output, str):
+            raise PlanError("record action is invalid")
+        actions.append(Action(package, method, ok, output))
     return Record(created=str(data.get("created", "")), device=dict(data.get("device", {})),  # type: ignore[arg-type]
                   plan_file=str(data.get("plan_file", "")),
                   allow_uninstall=bool(data.get("allow_uninstall", False)), actions=actions)
+
+
+def require_record_binding(record: Record, state: DeviceState) -> None:
+    serial_hash = record.device.get("serial_hash")
+    if not isinstance(serial_hash, str) or not SERIAL_HASH_RE.fullmatch(serial_hash):
+        raise PlanError("record has no valid device hash")
+    if serial_hash != state.serial_hash:
+        raise PlanError("this record belongs to a different device")
+
+
+def require_backup_binding(backup: Dict[str, object], state: DeviceState) -> None:
+    device = backup.get("device")
+    if not isinstance(device, dict):
+        raise PlanError("backup has no valid device binding")
+    serial_hash = device.get("serial_hash")
+    if not isinstance(serial_hash, str) or not SERIAL_HASH_RE.fullmatch(serial_hash):
+        raise PlanError("backup has no valid device hash")
+    if serial_hash != state.serial_hash:
+        raise PlanError("this backup belongs to a different device")
+    for key in ("packages", "disabled"):
+        values = backup.get(key)
+        if not isinstance(values, list):
+            raise PlanError("backup has invalid package state")
+        for package in values:
+            require_valid_package(package, "backup package")
 
 
 def enable_package(adb: Adb, pkg: str, method: str) -> Action:
@@ -1107,6 +1193,12 @@ def cmd_apply(args: argparse.Namespace) -> int:
     if not args.yes and not confirm(f"Disable these {len(plan.items)} packages now?"):
         print("Not applied. Re-run with --yes once the owner has agreed.")
         return 2
+    # The owner may take time to confirm.  Nothing read before that consent is
+    # authoritative for a mutation.
+    state = probe_device(adb)
+    require_complete_protection(state)
+    require_plan_binding(plan, state)
+    require_plan_selection(plan, state)
     backup = make_backup(adb, state)
     model = slug(str(state.summary()["model"]))
     backup_path = BACKUP_DIR / f"backup-{model}-{timestamp()}.json"
@@ -1149,15 +1241,12 @@ def cmd_restore(args: argparse.Namespace) -> int:
     if args.record:
         record = record_from_dict(read_json(Path(args.record)))
         state = probe_device(adb)
-        if record.device.get("serial_hash") not in ("", None, state.serial_hash):
-            raise PlanError("this record belongs to a different device")
+        require_record_binding(record, state)
         results = restore_record(adb, record, progress=print_action)
     else:
         backup = read_json(Path(args.backup))
         state = probe_device(adb)
-        dev = backup.get("device") or {}
-        if dev.get("serial_hash") not in ("", None, state.serial_hash):  # type: ignore[union-attr]
-            raise PlanError("this backup belongs to a different device")
+        require_backup_binding(backup, state)
         results = restore_from_backup(adb, backup, state, progress=print_action)
     ok = sum(1 for r in results if r.ok)
     print(f"Restored {ok}/{len(results)} packages.")
@@ -1169,8 +1258,7 @@ def cmd_check(args: argparse.Namespace) -> int:
     record = record_from_dict(read_json(Path(args.record)))
     state = probe_device(adb)
     require_complete_protection(state)
-    if record.device.get("serial_hash") != state.serial_hash:
-        raise PlanError("this record belongs to a different device")
+    require_record_binding(record, state)
     undone = drift(record, state)
     if not undone:
         print("No drift: everything in the record is still disabled.")
@@ -1181,6 +1269,20 @@ def cmd_check(args: argparse.Namespace) -> int:
     if not args.fix:
         print("Re-run with --fix to disable them again.")
         return 1
+    if not args.yes and not confirm(f"Disable these {len(undone)} drifted packages now?"):
+        print("Not fixed. Re-run with --fix --yes once the owner has agreed.")
+        return 2
+    # Re-read after approval, then require every drifted item to be a locally
+    # eligible profile selection.  Records are not authority to disable a new
+    # package after a firmware update.
+    state = probe_device(adb)
+    require_complete_protection(state)
+    require_record_binding(record, state)
+    allowed = {item.package for item in build_plan(
+        state, load_entries(profile_files(state.oem)), load_never(),
+        profiles=[path.name for path in profile_files(state.oem)]).items}
+    if any(action.package not in allowed for action in undone):
+        raise PlanError("record drift is not eligible under the current conservative policy")
     live_protected = protected_packages(state, load_never())
     fixed = 0
     for action in undone:
@@ -1312,6 +1414,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("check", help="what a firmware update re-enabled")
     p.add_argument("--record", required=True)
     p.add_argument("--fix", action="store_true")
+    p.add_argument("--yes", action="store_true", help="the owner has agreed to fix the listed drift")
     p.set_defaults(func=cmd_check)
 
     p = sub.add_parser("lookup", help="what a package is")

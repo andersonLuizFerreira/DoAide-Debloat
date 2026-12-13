@@ -747,12 +747,10 @@ def put_components(adb: core.Adb, key: str, components: Sequence[str]) -> None:
 
 
 def _disable(adb: core.Adb, fix: Fix, state: core.DeviceState) -> Change:
-    if fix.target not in state.packages:
-        return _change(fix, "skipped", output="not installed")
-    if fix.target in state.disabled:
-        return _change(fix, "skipped", output="already switched off")
-    action = core.disable_package(adb, fix.target, allow_uninstall=False)   # never uninstalls
-    return _change(fix, "done" if action.ok else "failed", output=action.output)
+    # SPEC 02 keeps every package-disable operation in the reviewed plan flow.
+    # Parent audits may still report risks, but must not become a bypass around
+    # plan binding, live protection reads and owner-reviewed selection.
+    return _change(fix, "skipped", output="refused: package disable is restricted to debloat plans")
 
 
 def _revoke(adb: core.Adb, fix: Fix, state: core.DeviceState) -> Change:

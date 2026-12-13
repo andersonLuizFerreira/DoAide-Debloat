@@ -422,8 +422,8 @@ class ApplyTests(unittest.TestCase):
         listeners_before = fake.secure["enabled_notification_listeners"]
         record = self.apply(fake, self.audit(fake), fix=[
             f"disable:{ANYDESK}", f"revoke:{LOAN}:READ_SMS", f"accessibility:{A11Y}", f"listener:{LISTENER}"])
-        self.assertEqual([c.status for c in record.changes], ["done"] * 6, record.changes)
-        self.assertFalse(fake.packages[ANYDESK]["enabled"])
+        self.assertEqual([c.status for c in record.changes], ["skipped"] + ["done"] * 5, record.changes)
+        self.assertTrue(fake.packages[ANYDESK]["enabled"])
         self.assertNotIn(READ_SMS, fake.apps[LOAN]["granted"])
         self.assertIn(CONTACTS, fake.apps[LOAN]["granted"])                  # only what was named
         self.assertEqual(fake.secure["enabled_accessibility_services"], TALKBACK)
@@ -432,7 +432,7 @@ class ApplyTests(unittest.TestCase):
             self.assertLessEqual(sum(cmd.count(verb) for verb in MUTATING), 1, cmd)
 
         results = parent.restore_record(make(fake), record)
-        self.assertEqual([r.status for r in results], ["done"] * 6, results)
+        self.assertEqual([r.status for r in results], ["done"] * 5, results)
         self.assertTrue(fake.packages[ANYDESK]["enabled"])
         self.assertIn(READ_SMS, fake.apps[LOAN]["granted"])
         self.assertEqual((fake.uid_modes.get(WHATSAPP), fake.modes.get(WHATSAPP)), ("allow", None))
@@ -505,10 +505,10 @@ class CardTests(unittest.TestCase):
 
     def test_card_states_what_changed_as_counts(self):
         facts = parent.card_facts(self.record, self.audit)
-        self.assertEqual((facts["install"], facts["remote"], facts["permissions"], facts["access"]), (2, 1, 1, 1))
+        self.assertEqual((facts["install"], facts["remote"], facts["permissions"], facts["access"]), (2, 0, 1, 1))
         text = parentcard.svg(facts, who="Mum")
         for line in ("Mum's phone", "2 apps can no longer install APK files",
-                     "1 remote-control app switched off", "USB debugging switched off again"):
+                     "USB debugging switched off again"):
             self.assertIn(line, text)
 
     def test_card_never_shows_app_names_or_identifiers(self):
@@ -562,7 +562,7 @@ class CliTests(unittest.TestCase):
 
                 rc, text = self.run_cli(fake, fix + ["--yes"])
                 self.assertEqual(rc, 0, text)
-                self.assertFalse(fake.packages[ANYDESK]["enabled"])
+                self.assertTrue(fake.packages[ANYDESK]["enabled"])
                 self.assertEqual(fake.effective_mode(WHATSAPP), "deny")
                 self.assertIn("Verified", text)
                 (record_file,) = Path(tmp).glob("parent-record-*.json")
